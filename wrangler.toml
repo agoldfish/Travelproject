@@ -12,7 +12,7 @@ keep_vars = true
 ALLOWED_ORIGINS = "https://agoldfish.github.io"
 # Public by design: phones download it to subscribe to push. Its private half (VAPID_PRIVATE_KEY) and
 # BODS_API_KEY must be Cloudflare *secrets*, never in this file: the repo is public.
-VAPID_PUBLIC_KEY = "BEI5LsHPxcC9ca9qlzqbKXnstL7WUQD8nSDlC5yAGcj6LOOn9KnhAAOnC4JzErAiQEe-FITwa8CfbT8L5AOcU4Y"
+VAPID_PUBLIC_KEY = "BBsop9RgSg6RGEdcgGgKF-Dm6fzWNEJUTMBAyCz3dB0aogl0LPrJ7uYfqt7ETZi1HZYDOkREDiTqgNWOfScowWo"
 
 # Push subscriptions storage.
 [[kv_namespaces]]

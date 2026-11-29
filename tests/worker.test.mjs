@@ -75,7 +75,8 @@ test('never leaks the key in responses', async () => {
   const health = await (await get('/health')).json();
   assert.equal(health.keyConfigured, true);
   assert.equal(health.pushConfigured, false);
-  assert.match(health.version, /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(health.version, /^\d{4}-\d{2}-\d{2}[a-z]?$/);
+  assert.equal(health.pushKeys, 'not set up');
   assert.deepEqual(health.missing, ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT', 'SUBS_storage']);
   assert.ok(!JSON.stringify(health).includes('test-key'), 'health must never show secret values');
 });

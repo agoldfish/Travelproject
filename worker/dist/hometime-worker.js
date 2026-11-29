@@ -472,11 +472,48 @@ async function sendPush(subscription, message, vapid2, { ttl = 600, urgency = "h
   };
   if (topic) headers.Topic = topic.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
   const res = await fetch(subscription.endpoint, { method: "POST", headers, body });
-  return { ok: res.ok, status: res.status, gone: res.status === 404 || res.status === 410 };
+  let reason = "";
+  if (!res.ok) {
+    try {
+      reason = (await res.text()).slice(0, 200);
+    } catch {
+    }
+  }
+  return { ok: res.ok, status: res.status, gone: res.status === 404 || res.status === 410, reason };
+}
+async function checkVapid({ publicKey, privateKey, subject }) {
+  if (!publicKey || !privateKey) return "missing";
+  let pub;
+  try {
+    pub = b64u.dec(publicKey);
+  } catch {
+    return "VAPID_PUBLIC_KEY is not valid base64url";
+  }
+  if (pub.length !== 65 || pub[0] !== 4) return "VAPID_PUBLIC_KEY is not a P-256 public key (expected 65 bytes)";
+  let d;
+  try {
+    d = b64u.dec(privateKey);
+  } catch {
+    return "VAPID_PRIVATE_KEY is not valid base64url";
+  }
+  if (d.length !== 32) return `VAPID_PRIVATE_KEY should be 32 bytes, got ${d.length} (paste just the key from make-vapid-keys.mjs)`;
+  const data = te.encode("home-time-check");
+  let sig;
+  try {
+    const key = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: b64u.enc(pub.slice(1, 33)), y: b64u.enc(pub.slice(33, 65)), d: privateKey, ext: true }, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+    sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, data);
+  } catch {
+    return "VAPID_PRIVATE_KEY can't be used with VAPID_PUBLIC_KEY (they're probably not a pair)";
+  }
+  const verifyKey = await crypto.subtle.importKey("raw", pub, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, verifyKey, sig, data);
+  if (!ok) return "VAPID_PRIVATE_KEY and VAPID_PUBLIC_KEY don't match (they're not a pair)";
+  if (subject && !/^(mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/.test(subject)) return "VAPID_SUBJECT must look like mailto:you@example.com (Apple rejects anything else)";
+  return "ok";
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-11-29";
+var WORKER_VERSION = "2026-11-29b";
 var CACHE_SECONDS = 10;
 var MAX_SPAN_DEG = 0.6;
 var SUBS_KEY = "subs";
@@ -502,12 +539,12 @@ var index_default = {
     try {
       if (request.method === "GET") {
         if (url.pathname === "/" || url.pathname === "/health") {
-          return json(health(env), 200, cors);
+          return json(await health(env), 200, cors);
         }
         if (url.pathname === "/vehicles") return await vehiclesRoute(url, env, ctx, cors);
         if (url.pathname === "/push/key") {
           if (!pushReady(env)) return json({ error: "push alerts are not set up on this worker" }, 501, cors);
-          return json({ publicKey: env.VAPID_PUBLIC_KEY }, 200, cors);
+          return json({ publicKey: vapid(env).publicKey }, 200, cors);
         }
       }
       if (request.method === "POST" && url.pathname.startsWith("/push/")) {
@@ -533,7 +570,7 @@ var index_default = {
     ctx.waitUntil(runAlerts(env));
   }
 };
-function health(env) {
+async function health(env) {
   const checks = {
     BODS_API_KEY: !!env.BODS_API_KEY,
     ALLOWED_ORIGINS: !!(env.ALLOWED_ORIGINS || "").trim(),
@@ -550,11 +587,13 @@ function health(env) {
     pushConfigured: pushReady(env),
     checks,
     missing,
+    pushKeys: pushReady(env) ? await checkVapid(vapid(env)) : "not set up",
     note: "The every-minute cron trigger cannot be checked from here: see Settings \u2192 Trigger events."
   };
 }
 var pushReady = (env) => !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.SUBS);
-var vapid = (env) => ({ publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT || "mailto:alerts@example.invalid" });
+var clean2 = (v) => typeof v === "string" ? v.replace(/\s+/g, "") : v;
+var vapid = (env) => ({ publicKey: clean2(env.VAPID_PUBLIC_KEY), privateKey: clean2(env.VAPID_PRIVATE_KEY), subject: (env.VAPID_SUBJECT || "mailto:alerts@example.invalid").trim() });
 async function vehiclesRoute(url, env, ctx, cors) {
   if (!env.BODS_API_KEY) return json({ error: "BODS_API_KEY is not set on the worker" }, 500, cors);
   const line = (url.searchParams.get("line") || "").trim();
@@ -654,12 +693,21 @@ async function testRoute(body, env, cors) {
   const subs = await loadSubs(env);
   const sub = body && subs[body.endpoint];
   if (!sub) return json({ error: "subscribe first" }, 404, cors);
-  const r = await sendPush(sub, { title: "\u{1F389} Home Time alerts are working", body: "You'll get delay alerts here, even with the app closed.", tag: "test" }, vapid(env), { ttl: 120 });
+  const keys = await checkVapid(vapid(env));
+  if (keys !== "ok") return json({ error: `push keys problem: ${keys}` }, 500, cors);
+  let r;
+  try {
+    r = await sendPush(sub, { title: "\u{1F389} Home Time alerts are working", body: "You'll get delay alerts here, even with the app closed.", tag: "test" }, vapid(env), { ttl: 120 });
+  } catch (e) {
+    return json({ error: `could not send to the push service: ${String(e && e.message || e).slice(0, 120)}` }, 502, cors);
+  }
   if (r.gone) {
     delete subs[sub.endpoint];
     await saveSubs(env, subs);
+    return json({ error: "this phone's subscription has expired: turn Delay alerts off and on again" }, 410, cors);
   }
-  return json({ ok: r.ok, status: r.status }, r.ok ? 200 : 502, cors);
+  if (!r.ok) return json({ error: `push service refused it (HTTP ${r.status}) ${r.reason}`.trim() }, 502, cors);
+  return json({ ok: true }, 200, cors);
 }
 var fmt = (t) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }).format(new Date(t));
 async function runAlerts(env, now = Date.now()) {

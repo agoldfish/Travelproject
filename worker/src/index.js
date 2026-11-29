@@ -23,9 +23,9 @@
  */
 import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
-import { sendPush } from './webpush.js';
+import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-11-29'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-11-29b'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
 const SUBS_KEY = 'subs';
@@ -54,12 +54,12 @@ export default {
     try {
       if (request.method === 'GET') {
         if (url.pathname === '/' || url.pathname === '/health') {
-          return json(health(env), 200, cors);
+          return json(await health(env), 200, cors);
         }
         if (url.pathname === '/vehicles') return await vehiclesRoute(url, env, ctx, cors);
         if (url.pathname === '/push/key') {
           if (!pushReady(env)) return json({ error: 'push alerts are not set up on this worker' }, 501, cors);
-          return json({ publicKey: env.VAPID_PUBLIC_KEY }, 200, cors);
+          return json({ publicKey: vapid(env).publicKey }, 200, cors);
         }
       }
       if (request.method === 'POST' && url.pathname.startsWith('/push/')) {
@@ -84,7 +84,7 @@ export default {
 };
 
 /** What's set up and what's missing, in plain words, for checking from a phone. Never shows values. */
-function health(env) {
+async function health(env) {
   const checks = {
     BODS_API_KEY: !!env.BODS_API_KEY,
     ALLOWED_ORIGINS: !!(env.ALLOWED_ORIGINS || '').trim(),
@@ -101,12 +101,15 @@ function health(env) {
     pushConfigured: pushReady(env),
     checks,
     missing,
+    pushKeys: pushReady(env) ? await checkVapid(vapid(env)) : 'not set up',
     note: 'The every-minute cron trigger cannot be checked from here: see Settings → Trigger events.',
   };
 }
 
 const pushReady = (env) => !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.SUBS);
-const vapid = (env) => ({ publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT || 'mailto:alerts@example.invalid' });
+// Trim stray spaces/new lines that sneak in when keys are pasted into the dashboard.
+const clean = (v) => (typeof v === 'string' ? v.replace(/\s+/g, '') : v);
+const vapid = (env) => ({ publicKey: clean(env.VAPID_PUBLIC_KEY), privateKey: clean(env.VAPID_PRIVATE_KEY), subject: (env.VAPID_SUBJECT || 'mailto:alerts@example.invalid').trim() });
 
 /* ---------------- /vehicles ---------------- */
 
@@ -209,9 +212,20 @@ async function testRoute(body, env, cors) {
   const subs = await loadSubs(env);
   const sub = body && subs[body.endpoint];
   if (!sub) return json({ error: 'subscribe first' }, 404, cors);
-  const r = await sendPush(sub, { title: '🎉 Home Time alerts are working', body: "You'll get delay alerts here, even with the app closed.", tag: 'test' }, vapid(env), { ttl: 120 });
-  if (r.gone) { delete subs[sub.endpoint]; await saveSubs(env, subs); }
-  return json({ ok: r.ok, status: r.status }, r.ok ? 200 : 502, cors);
+  const keys = await checkVapid(vapid(env));
+  if (keys !== 'ok') return json({ error: `push keys problem: ${keys}` }, 500, cors);
+  let r;
+  try {
+    r = await sendPush(sub, { title: '🎉 Home Time alerts are working', body: "You'll get delay alerts here, even with the app closed.", tag: 'test' }, vapid(env), { ttl: 120 });
+  } catch (e) {
+    return json({ error: `could not send to the push service: ${String(e && e.message || e).slice(0, 120)}` }, 502, cors);
+  }
+  if (r.gone) {
+    delete subs[sub.endpoint]; await saveSubs(env, subs);
+    return json({ error: 'this phone\'s subscription has expired: turn Delay alerts off and on again' }, 410, cors);
+  }
+  if (!r.ok) return json({ error: `push service refused it (HTTP ${r.status}) ${r.reason}`.trim() }, 502, cors);
+  return json({ ok: true }, 200, cors);
 }
 
 /* ---------------- the once-a-minute check ---------------- */

@@ -29,7 +29,8 @@ let pushStatus = 201;   // what the fake push service answers
 const pushed = [];
 const vapid = await generateVapidKeys();
 const phone = fakeSubscription('https://web.push.apple.com/QGuQyavXutnMQ');
-const env = { BODS_API_KEY: 'k', ALLOWED_ORIGINS: ORIGIN, VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey, VAPID_SUBJECT: 'mailto:alerts@example.com', SUBS: kv };
+// Keys pasted with a stray space and new line, as happens in the dashboard, must still work.
+const env = { BODS_API_KEY: 'k', ALLOWED_ORIGINS: ORIGIN, VAPID_PUBLIC_KEY: ` ${vapid.publicKey}\n`, VAPID_PRIVATE_KEY: `${vapid.privateKey}\n`, VAPID_SUBJECT: 'mailto:alerts@example.com', SUBS: kv };
 globalThis.caches = { default: { async match() {}, async put() {} } };
 
 function busXml() {
@@ -100,9 +101,16 @@ test('late, later, back on time: one encrypted notification each, no repeats', a
 });
 
 test('test notification, and an expired phone subscription is removed', async () => {
+  const health = await (await worker.fetch(new Request('https://w.example/health', { headers: { Origin: ORIGIN } }), env, {})).json();
+  assert.equal(health.pushKeys, 'ok');
   const r = await post('/push/test', { endpoint: phone.sub.endpoint });
   assert.equal(r.status, 200);
   assert.match(titles().at(-1), /alerts are working/);
+  // When Apple refuses, the reason comes back so the phone can show it.
+  pushStatus = 403;
+  const refused = await post('/push/test', { endpoint: phone.sub.endpoint });
+  assert.equal(refused.status, 502);
+  assert.match((await refused.json()).error, /refused it \(HTTP 403\)/);
   pushStatus = 410; delayMin = 6;
   const s = await runAlerts(env);
   assert.equal(s.removed, 1);

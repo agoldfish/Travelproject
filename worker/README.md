@@ -27,16 +27,14 @@ It prints a `VAPID_PUBLIC_KEY` and a `VAPID_PRIVATE_KEY`. Keep the private one s
 Don't paste it into chats or commit it.
 
 ## 3. Create the Worker (free)
-1. Log in at <https://dash.cloudflare.com/> and go to **Workers & Pages → Create → Create Worker**.
-   Name it `hometime-bods` and click **Deploy**.
-2. Click **Edit code**. Replace everything with the contents of
-   **`worker/dist/hometime-worker.js`**, then **Deploy**.
-3. **Storage for subscriptions:** go to **Storage & Databases → KV → Create** and name it `hometime-subs`.
-   Back on the Worker, go to **Settings → Bindings → Add → KV namespace**. Set the variable name to
-   `SUBS` and pick `hometime-subs`.
-4. **Once-a-minute timer:** on the Worker, go to **Settings → Trigger events → Add → Cron trigger**,
-   choose *every minute* (`* * * * *`) and save.
-5. **Settings → Variables and Secrets.** Add:
+The Worker deploys **automatically from this GitHub repo**. The file `wrangler.toml` at the top of the repo tells
+Cloudflare to run `worker/src/index.js`, keep your settings, connect the `SUBS` storage and run the
+every-minute timer. Every merge to `main` updates the Worker.
+
+1. Go to <https://dash.cloudflare.com/> → **Workers & Pages → Create → Import a repository**. Pick
+   `agoldfish/Travelproject` and keep the defaults: root directory `/`, deploy command `npx wrangler deploy`.
+   The Worker is named `travelproject` by `wrangler.toml`.
+2. **Settings → Variables and Secrets.** Add:
 
    | Name | Type | Value |
    | --- | --- | --- |
@@ -44,12 +42,14 @@ Don't paste it into chats or commit it.
    | `VAPID_PRIVATE_KEY` | Secret | from step 2 |
    | `VAPID_PUBLIC_KEY` | Text | from step 2 |
    | `VAPID_SUBJECT` | Text | `mailto:` followed by an email address push services can contact about this server |
-   | `ALLOWED_ORIGINS` | Text | `https://agoldfish.github.io` |
 
-6. Check it: open `https://hometime-bods.YOURNAME.workers.dev/health` in a browser. You should see
-   `{"ok":true,"keyConfigured":true,"pushConfigured":true}`.
+   `ALLOWED_ORIGINS`, the storage and the timer come from `wrangler.toml`, so you don't add them by hand.
+3. Check it: open `https://<your-worker>.workers.dev/health`. You should see `"missing":[]`. Anything listed
+   there still needs adding. Values are never shown.
 
-To use the command line instead (`npx wrangler deploy`), see `wrangler.toml`.
+**Without the GitHub link:** you can create a plain Worker and paste in `worker/dist/hometime-worker.js`
+instead. In that case you add the KV binding `SUBS`, the cron trigger `* * * * *` and `ALLOWED_ORIGINS` yourself.
+**Don't do both.** A Worker linked to the repo replaces pasted code on the next merge.
 
 ## 4. Tell the app where the Worker is
 Set `BODS_PROXY` near the top of `app.js` to your Worker address and push. The address isn't secret.

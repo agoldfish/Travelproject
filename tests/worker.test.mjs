@@ -54,6 +54,11 @@ test('a second request within the cache time does not hit BODS again', async () 
 
 test('refuses other websites, bad routes and oversized boxes', async () => {
   assert.equal((await get(`/vehicles?line=Y1&bbox=${BBOX}`, 'https://evil.example')).status, 403);
+  // Bus data needs your site, even with no Origin at all…
+  assert.equal((await get(`/vehicles?line=Y1&bbox=${BBOX}`, null)).status, 403);
+  // …but /health opens anywhere, e.g. typed into a phone's browser.
+  assert.equal((await get('/health', null)).status, 200);
+  assert.equal((await get('/health', 'https://evil.example')).status, 200);
   assert.equal((await get(`/vehicles?line=Y1;drop&bbox=${BBOX}`)).status, 400);
   assert.equal((await get('/vehicles?line=Y1&bbox=50,53,-3,-1')).status, 400);
   assert.equal((await get('/vehicles?line=Y1&bbox=40,40.1,-3,-2.9')).status, 400);

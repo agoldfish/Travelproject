@@ -825,7 +825,11 @@
   const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
   async function postJSON(url, body) {
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (!r.ok) {
+      let why = '';
+      try { why = (await r.json()).error || ''; } catch { /* not JSON */ }
+      throw new Error(why || `HTTP ${r.status}`);
+    }
     return r.json();
   }
 
@@ -895,7 +899,7 @@
   async function sendTestPush() {
     $('pushTest').disabled = true;
     try { await postJSON(`${proxyBase()}/push/test`, { endpoint: push.sub.endpoint }); status('Test alert sent. Check your lock screen 🔒'); }
-    catch { status('Could not send a test alert', true); }
+    catch (e) { status(`Could not send a test alert: ${e.message}`, true); }
     finally { $('pushTest').disabled = false; }
   }
 

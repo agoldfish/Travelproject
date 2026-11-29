@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import nodeCrypto from 'node:crypto';
-import { b64u, encryptPayload, vapidAuth, generateVapidKeys } from '../worker/src/webpush.js';
+import { b64u, encryptPayload, vapidAuth, generateVapidKeys, checkVapid } from '../worker/src/webpush.js';
 import { fakeSubscription, decrypt } from './helpers/push-fakes.mjs';
 
 test('payload encrypted by us is decrypted by Mozilla http_ece', async () => {
@@ -39,4 +39,16 @@ test('VAPID header is a valid ES256 JWT for the push service origin', async () =
   const pubKey = nodeCrypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: b64u.enc(pub.slice(1, 33)), y: b64u.enc(pub.slice(33)) }, format: 'jwk' });
   const ok = nodeCrypto.verify('sha256', Buffer.from(`${head}.${claims}`), { key: pubKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(b64u.dec(sig)));
   assert.ok(ok, 'signature verifies');
+});
+
+test('checkVapid spots the usual key mistakes without revealing the keys', async () => {
+  const a = await generateVapidKeys();
+  const b = await generateVapidKeys();
+  const subject = 'mailto:alerts@example.com';
+  assert.equal(await checkVapid({ ...a, subject }), 'ok');
+  assert.match(await checkVapid({ publicKey: a.publicKey, privateKey: b.privateKey, subject }), /not a pair/);
+  assert.match(await checkVapid({ publicKey: a.publicKey, privateKey: a.privateKey + 'AAAA', subject }), /32 bytes/);
+  assert.match(await checkVapid({ publicKey: a.publicKey.slice(0, 40), privateKey: a.privateKey, subject }), /65 bytes/);
+  assert.match(await checkVapid({ ...a, subject: 'alerts@example.com' }), /mailto:/);
+  for (const r of [await checkVapid({ ...a, subject: 'https://agoldfish.github.io' })]) assert.equal(r, 'ok');
 });

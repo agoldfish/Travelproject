@@ -211,21 +211,51 @@ var require_live = __commonJS({
         });
         return bi;
       }
-      function matchVehicle(vehicles, leg, profile) {
+      const ukMinutes = (t) => {
+        const parts = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/London" }).formatToParts(new Date(t));
+        const get = (k) => +parts.find((x) => x.type === k).value;
+        return get("hour") * 60 + get("minute");
+      };
+      function matchVehicle(vehicles, leg, profile, now = Date.now()) {
         const line = String(leg.routeShortName || "").toLowerCase();
         const start = profile.startSched ?? profile.stops[0].sched;
+        const onLine = (vehicles || []).filter((v) => String(v.line || "").toLowerCase() === line || String(v.lineRef || "").toLowerCase() === line);
         let best = null;
-        for (const v of vehicles || []) {
-          if (String(v.line || "").toLowerCase() !== line && String(v.lineRef || "").toLowerCase() !== line) continue;
-          const diff = Math.abs(ms(v.originAimedDeparture) - start) / 1e3;
-          if (!(diff <= MATCH_WINDOW_S)) continue;
-          if (!best || diff < best.diff || diff === best.diff && (v.recordedAt || "") > (best.v.recordedAt || "")) best = { v, diff };
+        const consider = (v, diff, by) => {
+          if (!(diff <= MATCH_WINDOW_S)) return;
+          if (!best || diff < best.diff || diff === best.diff && (v.recordedAt || "") > (best.v.recordedAt || "")) best = { v, diff, by };
+        };
+        let anyTime = false;
+        for (const v of onLine) {
+          const t = ms(v.originAimedDeparture);
+          if (Number.isFinite(t)) {
+            anyTime = true;
+            consider(v, Math.abs(t - start) / 1e3, "time");
+            continue;
+          }
+          const ref = /^([01]\d|2[0-3])([0-5]\d)$/.exec(String(v.journeyRef || ""));
+          if (ref) {
+            anyTime = true;
+            const d = Math.abs(+ref[1] * 60 + +ref[2] - ukMinutes(start));
+            consider(v, Math.min(d, 1440 - d) * 60, "ref");
+          }
         }
-        return best ? best.v : null;
+        if (best) return { ...best.v, matchedBy: best.by };
+        if (anyTime || now < start - 2 * 6e4) return null;
+        const expected = distAtTime(profile, now);
+        const lastStop = profile.stops[profile.stops.length - 1].dist;
+        let guess = null;
+        for (const v of onLine) {
+          const w = locateOnRoute(profile, v.lat, v.lon, ms(v.recordedAt) || now);
+          if (!w || w.d > lastStop + 40) continue;
+          const gap = Math.abs(w.d - expected);
+          if (gap <= 1500 && (!guess || gap < guess.gap)) guess = { v, gap };
+        }
+        return guess ? { ...guess.v, matchedBy: "guess" } : null;
       }
       function liveStatus(profile, boardIdx, v, now = Date.now()) {
         const seen = ms(v.recordedAt) || now;
-        const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec: Math.max(0, Math.round((now - seen) / 1e3)), vehicleRef: v.vehicleRef };
+        const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec: Math.max(0, Math.round((now - seen) / 1e3)), vehicleRef: v.vehicleRef, guess: v.matchedBy === "guess" };
         const where = locateOnRoute(profile, v.lat, v.lon, seen);
         const board = profile.stops[boardIdx];
         if (!where) return { ...base, state: "unknown" };
@@ -302,7 +332,7 @@ var require_live = __commonJS({
             return null;
         }
       }
-      const api = { alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+      const api = { ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
       if (typeof module !== "undefined" && module.exports) module.exports = api;
       else root.HomeLive = api;
     })(typeof self !== "undefined" ? self : exports);
@@ -655,8 +685,8 @@ async function runAlerts(env, now = Date.now()) {
       continue;
     }
     for (const j of r.js) {
-      const v = import_live.default.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile);
-      if (!v) continue;
+      const v = import_live.default.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile, now);
+      if (!v || v.matchedBy === "guess") continue;
       const st = import_live.default.liveStatus(j.profile, j.boardIdx, v, now);
       let cur = null;
       if (st.state === "gone") cur = now < j.leg.profile.boardSched - 6e4 ? { state: "gone" } : null;

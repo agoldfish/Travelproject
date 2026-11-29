@@ -148,3 +148,32 @@ test('alerts: late, getting later, back on time, without nagging', () => {
   // Unknown delay never alerts.
   assert.deepEqual(run([live(NaN), live(undefined)]), [null, null]);
 });
+
+test('matching works when BODS leaves out the start time but gives an HHMM journey reference', () => {
+  const start = st[0].sched;
+  const hhmm = (t) => { const m = L.ukMinutes(t); return String(Math.floor(m / 60)).padStart(2, '0') + String(m % 60).padStart(2, '0'); };
+  const vehicles = [
+    { line: 'Y1', journeyRef: hhmm(start - 30 * MIN), vehicleRef: 'earlier' },
+    { line: 'Y1', journeyRef: hhmm(start), vehicleRef: 'mine' },
+    { line: 'Y1', journeyRef: hhmm(start + 30 * MIN), vehicleRef: 'later' },
+  ];
+  const m = L.matchVehicle(vehicles, myLeg, profile);
+  assert.equal(m.vehicleRef, 'mine');
+  assert.equal(m.matchedBy, 'ref');
+  // A real start time still wins when present.
+  assert.equal(L.matchVehicle([{ line: 'Y1', originAimedDeparture: new Date(start).toISOString(), vehicleRef: 't' }], myLeg, profile).matchedBy, 'time');
+});
+
+test('with no start information at all, the nearest bus on the route is a flagged best guess', () => {
+  const now = st[8].sched;
+  const near = { ...vehicleAt(8, now), originAimedDeparture: undefined, vehicleRef: 'near' };
+  const far = { ...vehicleAt(2, now), originAimedDeparture: undefined, vehicleRef: 'far' };
+  const m = L.matchVehicle([far, near], myLeg, profile, now);
+  assert.equal(m.vehicleRef, 'near');
+  assert.equal(m.matchedBy, 'guess');
+  assert.equal(L.liveStatus(profile, BOARD, m, now).guess, true);
+  // Before the run has started there's nothing to guess.
+  assert.equal(L.matchVehicle([near], myLeg, profile, st[0].sched - 10 * MIN), null);
+  // If any bus has start information, no guessing: it's either a match or not ours.
+  assert.equal(L.matchVehicle([near, { line: 'Y1', journeyRef: '0001', vehicleRef: 'x' }], myLeg, profile, now), null);
+});

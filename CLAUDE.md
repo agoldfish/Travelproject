@@ -20,8 +20,9 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - `sw.js`: offline shell, push handler, notification click. Bump `CACHE` when shell files change.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push
   subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. `worker/dist/hometime-worker.js` is
-  the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale).
-- `tests/`: run `npm install` once, then `npm test`. There are 27 Node tests, with the real Y1 trip as a
+  the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
+  `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
+- `tests/`: run `npm install` once, then `npm test`. There are 29 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)
@@ -33,7 +34,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   - `boundingBox` order is **minLon,minLat,maxLon,maxLat**.
   - It answers 406 to `Accept: application/xml`.
   - It returns some stale reports; ignore anything over 30 min old.
-  - Match buses by route number plus `OriginAimedDepartureTime`.
+  - Match buses by route number plus `OriginAimedDepartureTime`; when missing, `DatedVehicleJourneyRef` as HHMM.
 
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,

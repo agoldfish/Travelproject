@@ -1,0 +1,19 @@
+# Cloudflare builds and deploys the Worker from this file on every push to main (Workers Builds,
+# connected to this GitHub repo). Without it, Cloudflare deploys the whole repo as a static site.
+name = "travelproject"
+main = "worker/src/index.js"
+compatibility_date = "2026-01-01"
+
+# Keep settings added in the Cloudflare dashboard (e.g. VAPID_SUBJECT) when this deploys.
+# Secrets (BODS_API_KEY, VAPID_PRIVATE_KEY) are always kept.
+keep_vars = true
+
+[vars]
+ALLOWED_ORIGINS = "https://agoldfish.github.io"
+
+# Push subscriptions storage.
+[[kv_namespaces]]
+binding = "SUBS"
+
+[triggers]
+crons = ["* * * * *"]

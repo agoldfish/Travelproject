@@ -51,7 +51,10 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - Real-data finding: First West of England often omits `OriginAimedDepartureTime`, but
   `DatedVehicleJourneyRef` is the run's start time as HHMM, so `matchVehicle` uses it. With that, 12 of 12
   started runs matched in a live test.
-- Waiting on the owner: set `ALLOWED_ORIGINS` on the Worker (other sites could use it until then).
+- The Worker deploys automatically from this repo (Cloudflare Workers Builds, linked to GitHub) using the
+  root `wrangler.toml`. Without that file Cloudflare deployed the repo as a static site and wiped bindings.
+  `keep_vars = true` keeps dashboard vars; secrets persist; `SUBS` KV is declared without an id (wrangler
+  provisions it).
 - Not yet verified: real push delivery to the owner's iPhone.
 - The related native Live Activity app is a separate, dormant project in `agoldfish/iOS-thing`
   (`home-time-live-activity/`).

@@ -22,7 +22,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
-- `tests/`: run `npm install` once, then `npm test`. There are 29 Node tests, with the real Y1 trip as a
+- `tests/`: run `npm install` once, then `npm test`. There are 30 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)
@@ -43,7 +43,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - A bus waiting at its first stop before its start time is correctly "on time". Choose test times and
   destinations where buses are already mid-route.
 
-## Status (26 Nov 2026)
+## Status (29 Nov 2026)
 - Done and pushed: journey planner UI, live bus tracking, in-app delay alerts, and lock-screen Web Push
   via the Worker.
 - Worker deployed (29 Nov 2026) at https://travelproject.fpgwyz676j.workers.dev, with the BODS key, push
@@ -55,6 +55,8 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   root `wrangler.toml`. Without that file Cloudflare deployed the repo as a static site and wiped bindings.
   `keep_vars = true` keeps dashboard vars; secrets persist; `SUBS` KV is declared without an id (wrangler
   provisions it).
-- Not yet verified: real push delivery to the owner's iPhone.
+- Verified 29 Nov 2026: a real test alert reached the owner's iPhone (home-screen app, Web Push via the Worker).
+  If alerts break, check `/health` first: `pushKeys` must be "ok" (it caught a truncated private key once).
+  After changing VAPID keys, the phone must turn Delay alerts off and on to re-subscribe.
 - The related native Live Activity app is a separate, dormant project in `agoldfish/iOS-thing`
   (`home-time-live-activity/`).

@@ -476,6 +476,7 @@ async function sendPush(subscription, message, vapid2, { ttl = 600, urgency = "h
 }
 
 // worker/src/index.js
+var WORKER_VERSION = "2026-11-29";
 var CACHE_SECONDS = 10;
 var MAX_SPAN_DEG = 0.6;
 var SUBS_KEY = "subs";
@@ -501,7 +502,7 @@ var index_default = {
     try {
       if (request.method === "GET") {
         if (url.pathname === "/" || url.pathname === "/health") {
-          return json({ ok: true, keyConfigured: !!env.BODS_API_KEY, pushConfigured: pushReady(env) }, 200, cors);
+          return json(health(env), 200, cors);
         }
         if (url.pathname === "/vehicles") return await vehiclesRoute(url, env, ctx, cors);
         if (url.pathname === "/push/key") {
@@ -532,6 +533,26 @@ var index_default = {
     ctx.waitUntil(runAlerts(env));
   }
 };
+function health(env) {
+  const checks = {
+    BODS_API_KEY: !!env.BODS_API_KEY,
+    ALLOWED_ORIGINS: !!(env.ALLOWED_ORIGINS || "").trim(),
+    VAPID_PUBLIC_KEY: !!env.VAPID_PUBLIC_KEY,
+    VAPID_PRIVATE_KEY: !!env.VAPID_PRIVATE_KEY,
+    VAPID_SUBJECT: !!env.VAPID_SUBJECT,
+    SUBS_storage: !!env.SUBS
+  };
+  const missing = Object.keys(checks).filter((k) => !checks[k]);
+  return {
+    ok: true,
+    version: WORKER_VERSION,
+    keyConfigured: checks.BODS_API_KEY,
+    pushConfigured: pushReady(env),
+    checks,
+    missing,
+    note: "The every-minute cron trigger cannot be checked from here: see Settings \u2192 Trigger events."
+  };
+}
 var pushReady = (env) => !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.SUBS);
 var vapid = (env) => ({ publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT || "mailto:alerts@example.invalid" });
 async function vehiclesRoute(url, env, ctx, cors) {
@@ -731,6 +752,7 @@ function withHeaders(res, headers) {
   return r;
 }
 export {
+  WORKER_VERSION,
   index_default as default,
   runAlerts
 };

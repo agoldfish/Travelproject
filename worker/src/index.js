@@ -25,6 +25,7 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush } from './webpush.js';
 
+export const WORKER_VERSION = '2026-11-29'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
 const SUBS_KEY = 'subs';
@@ -53,7 +54,7 @@ export default {
     try {
       if (request.method === 'GET') {
         if (url.pathname === '/' || url.pathname === '/health') {
-          return json({ ok: true, keyConfigured: !!env.BODS_API_KEY, pushConfigured: pushReady(env) }, 200, cors);
+          return json(health(env), 200, cors);
         }
         if (url.pathname === '/vehicles') return await vehiclesRoute(url, env, ctx, cors);
         if (url.pathname === '/push/key') {
@@ -81,6 +82,28 @@ export default {
     ctx.waitUntil(runAlerts(env));
   },
 };
+
+/** What's set up and what's missing, in plain words, for checking from a phone. Never shows values. */
+function health(env) {
+  const checks = {
+    BODS_API_KEY: !!env.BODS_API_KEY,
+    ALLOWED_ORIGINS: !!(env.ALLOWED_ORIGINS || '').trim(),
+    VAPID_PUBLIC_KEY: !!env.VAPID_PUBLIC_KEY,
+    VAPID_PRIVATE_KEY: !!env.VAPID_PRIVATE_KEY,
+    VAPID_SUBJECT: !!env.VAPID_SUBJECT,
+    SUBS_storage: !!env.SUBS,
+  };
+  const missing = Object.keys(checks).filter((k) => !checks[k]);
+  return {
+    ok: true,
+    version: WORKER_VERSION,
+    keyConfigured: checks.BODS_API_KEY,
+    pushConfigured: pushReady(env),
+    checks,
+    missing,
+    note: 'The every-minute cron trigger cannot be checked from here: see Settings → Trigger events.',
+  };
+}
 
 const pushReady = (env) => !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.SUBS);
 const vapid = (env) => ({ publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT || 'mailto:alerts@example.invalid' });

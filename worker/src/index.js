@@ -241,8 +241,8 @@ export async function runAlerts(env, now = Date.now()) {
     let vehicles;
     try { vehicles = await fetchVehicles(env.BODS_API_KEY, r.line, r.box); } catch { continue; }
     for (const j of r.js) {
-      const v = HomeLive.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile);
-      if (!v) continue;
+      const v = HomeLive.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile, now);
+      if (!v || v.matchedBy === 'guess') continue; // only alert when we're sure it's your bus
       const st = HomeLive.liveStatus(j.profile, j.boardIdx, v, now);
       let cur = null;
       if (st.state === 'gone') cur = now < j.leg.profile.boardSched - 60e3 ? { state: 'gone' } : null;

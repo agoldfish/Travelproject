@@ -9,7 +9,7 @@
   const LIVE_MS = 20_000;
   // Your Cloudflare Worker address (see worker/README.md), e.g. 'https://hometime-bods.you.workers.dev'.
   // Leave empty to turn live bus tracking off. Opening the app once with ?proxy=URL also works.
-  const BODS_PROXY = '';
+  const BODS_PROXY = 'https://travelproject.fpgwyz676j.workers.dev';
   const PROXY_KEY = 'hometime.proxy';
   const ALERT_PREF_KEY = 'hometime.alerts';
   const ALERTED_KEY = 'hometime.alerted';
@@ -616,7 +616,7 @@
         const late = ls.delayMin > 0 ? `<span class="late">${ls.delayMin} min late</span>` : ls.delayMin < 0 ? `<span class="ontime">${-ls.delayMin} min early</span>` : '<span class="ontime">on time</span>';
         const away = ls.waiting ? `waiting to start, ${ls.stopsAway === 0 ? 'here' : ls.stopsAway === 1 ? '1 stop away' : `${ls.stopsAway} stops away`}` : ls.stopsAway === 0 ? 'at your stop now!' : ls.stopsAway === 1 ? '1 stop away' : `${ls.stopsAway} stops away`;
         const age = ls.ageSec > 120 ? ` · seen ${Math.round(ls.ageSec / 60)} min ago` : '';
-        const txt = `${b('Live')} · ${away} · ${late} · due ${fmtTime(new Date(ls.eta))}${age}`;
+        const txt = `${b(ls.guess ? 'Live (best match)' : 'Live')} · ${away} · ${late} · due ${fmtTime(new Date(ls.eta))}${age}`;
         return plain ? txt.replace(/<[^>]+>/g, '') : txt;
       }
       case 'gone': return 'This bus has already left your stop';
@@ -682,7 +682,7 @@
       const ls = state.live.get(liveKey(l));
       // "Gone" only matters if it left before you'd expect to be on it.
       if (ls?.state === 'gone') return Date.now() < sched - 60e3 ? { state: 'gone' } : null;
-      if (ls?.state === 'coming') return { state: 'live', delay: ls.delayMin, eta: ls.eta };
+      if (ls?.state === 'coming' && !ls.guess) return { state: 'live', delay: ls.delayMin, eta: ls.eta };
     }
     if (l.realTime) {
       const d = delayInfo(l.from, 'departure');

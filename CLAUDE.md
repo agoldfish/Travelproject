@@ -45,10 +45,12 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 ## Status (26 Nov 2026)
 - Done and pushed: journey planner UI, live bus tracking, in-app delay alerts, and lock-screen Web Push
   via the Worker.
-- Waiting on the owner:
-  - Set up the Cloudflare Worker (`worker/README.md`) with a **new** BODS key, because the old one was
-    exposed in a chat.
-  - Then set `BODS_PROXY` in `app.js`.
+- Worker deployed (29 Nov 2026) at https://travelproject.fpgwyz676j.workers.dev, with the BODS key, push
+  keys, KV storage and cron set up; `BODS_PROXY` in `app.js` points to it.
+- Real-data finding: First West of England often omits `OriginAimedDepartureTime`, but
+  `DatedVehicleJourneyRef` is the run's start time as HHMM, so `matchVehicle` uses it. With that, 12 of 12
+  started runs matched in a live test.
+- Waiting on the owner: set `ALLOWED_ORIGINS` on the Worker (other sites could use it until then).
 - Not yet verified: real push delivery to the owner's iPhone.
 - The related native Live Activity app is a separate, dormant project in `agoldfish/iOS-thing`
   (`home-time-live-activity/`).

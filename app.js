@@ -381,8 +381,13 @@
     return `Leave at ${fmtTime(start)}`;
   }
 
-  /* Per-second updates: countdowns, hero ring, progress dot */
+  /* Per-second updates: countdowns, hero ring, progress dot, and the iPhone Live Activity */
   function tick() {
+    tickView();
+    syncNative();
+  }
+
+  function tickView() {
     const list = visible();
     document.querySelectorAll('.card').forEach((el) => {
       const s = +el.dataset.start + liveShift(el.dataset.bus), e = +el.dataset.end + liveShift(el.dataset.bus);
@@ -475,6 +480,87 @@
     const then = more[0] ? ` · then ${legName(more[0].l)} ${fmtTime(new Date(more[0].a.t))}` : '';
     $('homeBy').innerHTML = `<span>🏡 Home by ${fmtTime(end)}${esc(then)}</span>`;
     return true;
+  }
+
+  /* ---------------- native iPhone app: Live Activity bridge ----------------
+   * When Home Time runs inside the native iOS app (iOS-thing/home-time-live-activity), the app exposes
+   * window.webkit.messageHandlers.liveActivity. We send it the journey you're about to take, and it shows
+   * it on the lock screen and in the Dynamic Island. In a normal browser this does nothing.
+   *   { action: 'start' | 'update' | 'end', id, attributes: {...}, state: {...} }   (times are epoch ms)
+   */
+  const nativeLA = () => window.webkit?.messageHandlers?.liveActivity;
+  const LA_WINDOW_MIN = 60; // only show journeys leaving within the hour
+  let laSent = { id: null, json: '' };
+  const cssHex = (c) => ({ 'var(--bus)': '#e4007c', 'var(--train)': '#0a493e', 'var(--walk)': '#9aa0b4' }[c] || c);
+
+  /** The journey and leg the Live Activity should show right now, or null. Mirrors the countdown. */
+  function laJourney(list) {
+    if (!list.length || !state.from || !HOME || atHome()) return null;
+    const here = departuresHere(list);
+    if (here.length) return { it: here[0].it, l: here[0].l, a: here[0].a, atStop: true };
+    const it = nextJourney(list);
+    const l = it && it.legs.find((x) => isTransit(x.mode));
+    if (!l || +new Date(it.endTime) < Date.now()) return null;
+    return { it, l, a: arrivalAt(l), atStop: false };
+  }
+
+  function laPayload(j) {
+    const { it, l, a, atStop } = j;
+    const now = Date.now();
+    const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
+    const sched = +new Date(l.from.scheduledDeparture || l.startTime);
+    const shift = Math.max(0, a.t - sched);
+    const leaveAt = +new Date(it.startTime) + shiftOf(it);
+    let status;
+    if (l.cancelled) status = 'cancelled';
+    else if (ls?.state === 'gone') status = 'gone';
+    else if (ls?.waiting) status = 'waiting';
+    else if (atStop) status = a.t - now <= 30e3 ? 'due' : 'atStop';
+    else if (leaveAt > now) status = 'walking';
+    else status = 'coming';
+    const delay = a.src === 'live' ? a.ls.delayMin : a.src === 'realtime' ? (a.delay || 0) : 0;
+    return {
+      action: 'update',
+      id: itKey(it),
+      attributes: {
+        line: legName(l),
+        lineColorHex: cssHex(legColor(l)).replace('#', ''),
+        mode: isRail(l.mode) ? 'train' : 'bus',
+        boardStop: l.from.name,
+        headsign: l.headsign || l.to.name,
+      },
+      state: {
+        status,
+        leaveAt: !atStop && leaveAt > now ? leaveAt : null, // no 'leave at' once you're at the stop
+        dueAt: a.t,
+        homeBy: +new Date(it.endTime) + shift,
+        delayMin: delay,
+        stopsAway: ls?.state === 'coming' ? ls.stopsAway : null,
+        // How far through the wait we are: 0 when 30 min out, 1 when the bus is due.
+        progress: Math.max(0, Math.min(1, 1 - (a.t - now) / (30 * 60e3))),
+        live: a.src !== 'timetable' && !(ls && ls.guess),
+      },
+    };
+  }
+
+  /** Tell the native app about the journey, only when something meaningful changed. */
+  function syncNative() {
+    const bridge = nativeLA();
+    if (!bridge) return;
+    const j = laJourney(visible());
+    const show = j && (j.atStop || (j.a.t - Date.now()) / 60000 <= LA_WINDOW_MIN);
+    if (!show) {
+      if (laSent.id) { bridge.postMessage({ action: 'end', id: laSent.id }); laSent = { id: null, json: '' }; }
+      return;
+    }
+    const msg = laPayload(j);
+    // progress changes every second; the Live Activity animates time itself, so leave it out of the comparison.
+    const key = JSON.stringify({ ...msg.state, progress: Math.round(msg.state.progress * 10) / 10 }) + JSON.stringify(msg.attributes);
+    if (msg.id === laSent.id && key === laSent.json) return;
+    if (laSent.id && laSent.id !== msg.id) bridge.postMessage({ action: 'end', id: laSent.id });
+    msg.action = msg.id === laSent.id ? 'update' : 'start';
+    bridge.postMessage(msg);
+    laSent = { id: msg.id, json: key };
   }
 
   const shiftOf = (it) => { const b = firstBus(it); return b ? liveShift(liveKey(b)) : 0; };

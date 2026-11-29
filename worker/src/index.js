@@ -25,7 +25,7 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-11-29b'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-11-29c'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
 const SUBS_KEY = 'subs';
@@ -49,7 +49,10 @@ export default {
     };
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-    if (!originOk) return json({ error: 'origin not allowed' }, 403, cors);
+    // /health only shows yes/no checks (never values), so it opens anywhere, including typed into a
+    // phone's browser, which sends no Origin. Bus data and push stay limited to ALLOWED_ORIGINS.
+    const isHealth = request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health');
+    if (!originOk && !isHealth) return json({ error: 'origin not allowed' }, 403, cors);
 
     try {
       if (request.method === 'GET') {

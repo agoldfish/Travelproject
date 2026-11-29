@@ -513,7 +513,7 @@ async function checkVapid({ publicKey, privateKey, subject }) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-11-29b";
+var WORKER_VERSION = "2026-11-29c";
 var CACHE_SECONDS = 10;
 var MAX_SPAN_DEG = 0.6;
 var SUBS_KEY = "subs";
@@ -535,7 +535,8 @@ var index_default = {
       Vary: "Origin"
     };
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-    if (!originOk) return json({ error: "origin not allowed" }, 403, cors);
+    const isHealth = request.method === "GET" && (url.pathname === "/" || url.pathname === "/health");
+    if (!originOk && !isHealth) return json({ error: "origin not allowed" }, 403, cors);
     try {
       if (request.method === "GET") {
         if (url.pathname === "/" || url.pathname === "/health") {

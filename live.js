@@ -361,11 +361,36 @@
       case 'recovered': return { icon: '✅', title: `${t} is back on time`, body: `Due at ${info.stop} at ${info.due || info.at}.` };
       case 'gone': return { icon: '😬', title: `${t} has already left ${info.stop}`, body: `It left early.${alt}` };
       case 'cancelled': return { icon: '❌', title: `${t} is cancelled`, body: `It was due from ${info.stop}.${alt}` };
+      case 'leave': {
+        const walk = info.walkMin ? `Walk ${info.walkMin} min to ${info.stop}.` : `Head to ${info.stop}.`;
+        const live = delay > 0 ? ` It's running ${delay} min late, and this already allows for that.` : delay < 0 ? ` It's running ${-delay} min early.` : '';
+        return { icon: '🚶', title: `Time to leave for the ${t}`, body: walk + live };
+      }
       default: return null;
     }
   }
 
-  const api = { ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+  /**
+   * "Time to leave" reminder for walking to the stop.
+   *   leaveAt:    planned time to start walking (ms)
+   *   boardSched: timetabled departure from your stop (ms)
+   *   eta:        live estimate of the bus reaching your stop (ms), if known
+   * A late bus gives you extra time, minus a minute's safety margin (same as the app's countdown).
+   * Returns { at, due }: `at` is when to leave; `due` is true when the reminder should fire now
+   * (from 30 s before `at` until 3 min after; later than that it would be stale).
+   */
+  function leaveReminder({ leaveAt, boardSched, eta }, now = Date.now()) {
+    if (!Number.isFinite(leaveAt) || !Number.isFinite(boardSched)) return { at: NaN, due: false };
+    const shift = Number.isFinite(eta) ? Math.max(0, eta - boardSched - 60e3) : 0;
+    const at = leaveAt + shift;
+    const due = now >= at - 30e3 && now <= at + 3 * 60e3 && now < boardSched + shift;
+    return { at, due };
+  }
+
+  /** After a leave reminder, wait this long before an automatic one for a different journey. */
+  const LEAVE_QUIET_MS = 8 * 60e3;
+
+  const api = { LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomeLive = api;
 })(typeof self !== 'undefined' ? self : this);

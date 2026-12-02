@@ -11,9 +11,12 @@ or open it from Siri with a Shortcut.
 - **At the stop:** when you're within about 80 m of the stop for one of your journeys, the countdown switches to
   that stop. It shows when the bus actually arrives, using the best information available (live GPS, then live
   times, then the timetable), how many stops away and how late it is, and the next option from the same stop.
-- **Delay alerts:** tap *Delay alerts* and the app watches your next journey, plus any you tap 🔔 on.
-  It alerts you when a bus or train is late (and again if it gets later), early, back on time, cancelled,
-  or has left your stop early. You choose the threshold (1–10 min).
+- **Alerts:** tap *Alerts* and the app watches your next journey, plus any you tap 🔔 on.
+  - **Time to leave 🚶:** a reminder when it's time to walk to the stop. If your bus is live and running
+    late, it comes later to match, minus a minute's safety margin. You get one reminder at a time; it
+    won't immediately nag you about the next option unless you tapped 🔔 on it.
+  - **Delays:** late (and again if it gets later), early, back on time, cancelled, or left your stop
+    early. You choose the threshold (1–10 min).
 - **Lock-screen alerts:** once the Worker is set up, bus alerts arrive as iPhone notifications even
   with the app closed. Setup is in [`worker/README.md`](worker/README.md).
 

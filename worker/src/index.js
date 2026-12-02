@@ -25,7 +25,7 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-11-29c'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-02'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
 const SUBS_KEY = 'subs';
@@ -176,8 +176,10 @@ function cleanLeg(l) {
   if (!p.pts.every((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite))) return null;
   if (!p.stops.every((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon) && Number.isFinite(s.sched) && str(s.name || '', 120))) return null;
   if (!Number.isFinite(p.startSched) || !Number.isFinite(p.boardSched)) return null;
+  const leaveAt = Number.isFinite(l.leaveAt) ? l.leaveAt : null;
+  const walkMin = Number.isFinite(l.walkMin) && l.walkMin >= 0 && l.walkMin < 120 ? Math.round(l.walkMin) : null;
   return {
-    key: l.key, line: l.line, name: l.name, stop: l.stop, at: l.at,
+    key: l.key, line: l.line, name: l.name, stop: l.stop, at: l.at, leaveAt, walkMin, belled: l.belled === true,
     profile: {
       pts: p.pts, startSched: p.startSched, boardSched: p.boardSched, boardStopId: str(p.boardStopId, 120) ? p.boardStopId : null,
       stops: p.stops.map((s) => ({ name: s.name || '', stopId: str(s.stopId, 120) ? s.stopId : null, lat: s.lat, lon: s.lon, sched: s.sched })),
@@ -199,8 +201,8 @@ async function subscribeRoute(body, env, cors) {
   }
   // Keep what we've already alerted about, so changing the watch list doesn't repeat alerts.
   const keep = new Set(legs.map((l) => l.key));
-  const mem = Object.fromEntries(Object.entries(prev?.mem || {}).filter(([k]) => keep.has(k)));
-  subs[endpoint] = { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, min, legs, mem, updatedAt: Date.now() };
+  const mem = Object.fromEntries(Object.entries(prev?.mem || {}).filter(([k]) => keep.has(k.split('#')[0])));
+  subs[endpoint] = { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, min, legs, mem, lastLeave: prev?.lastLeave || 0, updatedAt: Date.now() };
   await saveSubs(env, subs);
   return json({ ok: true, watching: legs.length }, 200, cors);
 }
@@ -251,7 +253,7 @@ export async function runAlerts(env, now = Date.now()) {
     if (sub.legs.length !== before) {
       changed = true;
       const keep = new Set(sub.legs.map((l) => l.key));
-      for (const k of Object.keys(sub.mem)) if (!keep.has(k)) delete sub.mem[k];
+      for (const k of Object.keys(sub.mem)) if (!keep.has(k.split('#')[0])) delete sub.mem[k];
     }
     for (const leg of sub.legs) {
       if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 60e3 || leg.profile.boardSched < now - 2 * 60e3) continue;
@@ -278,12 +280,29 @@ export async function runAlerts(env, now = Date.now()) {
   const pushes = [];
   for (const r of requests) {
     summary.requests++;
-    let vehicles;
-    try { vehicles = await fetchVehicles(env.BODS_API_KEY, r.line, r.box); } catch { continue; }
+    let vehicles = null;
+    try { vehicles = await fetchVehicles(env.BODS_API_KEY, r.line, r.box); } catch { /* leave reminders still work on the timetable */ }
     for (const j of r.js) {
-      const v = HomeLive.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile, now);
-      if (!v || v.matchedBy === 'guess') continue; // only alert when we're sure it's your bus
-      const st = HomeLive.liveStatus(j.profile, j.boardIdx, v, now);
+      const v = vehicles && HomeLive.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile, now);
+      const sure = v && v.matchedBy !== 'guess'; // only trust a bus we're sure is yours
+      const st = sure ? HomeLive.liveStatus(j.profile, j.boardIdx, v, now) : null;
+
+      // "Time to leave" reminder (walk to the stop), shifted later if your bus is live and late.
+      const quiet = !j.leg.belled && now - (j.sub.lastLeave || 0) < HomeLive.LEAVE_QUIET_MS; // one reminder at a time
+      if (j.leg.leaveAt && !j.sub.mem[`${j.leg.key}#leave`] && !quiet) {
+        const eta = st && st.state === 'coming' ? st.eta : undefined;
+        const r2 = HomeLive.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
+        if (r2.due) {
+          j.sub.mem[`${j.leg.key}#leave`] = { type: 'leave' };
+          j.sub.lastLeave = now;
+          changed = true;
+          const delay = st && st.state === 'coming' ? st.delayMin : 0;
+          const m = HomeLive.alertMessage('leave', delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
+          pushes.push({ sub: j.sub, message: { title: `${m.icon} ${m.title}`, body: m.body, tag: `${j.leg.key}#leave`, type: 'leave' } });
+        }
+      }
+
+      if (!st) continue;
       let cur = null;
       if (st.state === 'gone') cur = now < j.leg.profile.boardSched - 60e3 ? { state: 'gone' } : null;
       else if (st.state === 'coming') cur = { state: 'live', delay: st.delayMin, eta: st.eta };
@@ -300,7 +319,7 @@ export async function runAlerts(env, now = Date.now()) {
   for (const p of pushes) {
     if (!subs[p.sub.endpoint]) continue;
     try {
-      const r = await sendPush(p.sub, p.message, vapid(env), { ttl: 600, topic: p.message.tag });
+      const r = await sendPush(p.sub, p.message, vapid(env), { ttl: 600, topic: `${p.message.type}${p.message.tag}` });
       if (r.ok) summary.pushed++;
       if (r.gone) { delete subs[p.sub.endpoint]; summary.removed++; changed = true; }
     } catch { /* try again next minute */ }

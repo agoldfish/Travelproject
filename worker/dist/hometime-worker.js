@@ -328,11 +328,24 @@ var require_live = __commonJS({
             return { icon: "\u{1F62C}", title: `${t} has already left ${info.stop}`, body: `It left early.${alt}` };
           case "cancelled":
             return { icon: "\u274C", title: `${t} is cancelled`, body: `It was due from ${info.stop}.${alt}` };
+          case "leave": {
+            const walk = info.walkMin ? `Walk ${info.walkMin} min to ${info.stop}.` : `Head to ${info.stop}.`;
+            const live = delay > 0 ? ` It's running ${delay} min late, and this already allows for that.` : delay < 0 ? ` It's running ${-delay} min early.` : "";
+            return { icon: "\u{1F6B6}", title: `Time to leave for the ${t}`, body: walk + live };
+          }
           default:
             return null;
         }
       }
-      const api = { ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+      function leaveReminder({ leaveAt, boardSched, eta }, now = Date.now()) {
+        if (!Number.isFinite(leaveAt) || !Number.isFinite(boardSched)) return { at: NaN, due: false };
+        const shift = Number.isFinite(eta) ? Math.max(0, eta - boardSched - 6e4) : 0;
+        const at = leaveAt + shift;
+        const due = now >= at - 3e4 && now <= at + 3 * 6e4 && now < boardSched + shift;
+        return { at, due };
+      }
+      const LEAVE_QUIET_MS = 8 * 6e4;
+      const api = { LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
       if (typeof module !== "undefined" && module.exports) module.exports = api;
       else root.HomeLive = api;
     })(typeof self !== "undefined" ? self : exports);
@@ -513,7 +526,7 @@ async function checkVapid({ publicKey, privateKey, subject }) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-11-29c";
+var WORKER_VERSION = "2026-12-02";
 var CACHE_SECONDS = 10;
 var MAX_SPAN_DEG = 0.6;
 var SUBS_KEY = "subs";
@@ -650,12 +663,17 @@ function cleanLeg(l) {
   if (!p.pts.every((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite))) return null;
   if (!p.stops.every((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon) && Number.isFinite(s.sched) && str(s.name || "", 120))) return null;
   if (!Number.isFinite(p.startSched) || !Number.isFinite(p.boardSched)) return null;
+  const leaveAt = Number.isFinite(l.leaveAt) ? l.leaveAt : null;
+  const walkMin = Number.isFinite(l.walkMin) && l.walkMin >= 0 && l.walkMin < 120 ? Math.round(l.walkMin) : null;
   return {
     key: l.key,
     line: l.line,
     name: l.name,
     stop: l.stop,
     at: l.at,
+    leaveAt,
+    walkMin,
+    belled: l.belled === true,
     profile: {
       pts: p.pts,
       startSched: p.startSched,
@@ -677,8 +695,8 @@ async function subscribeRoute(body, env, cors) {
     delete subs[oldest.endpoint];
   }
   const keep = new Set(legs.map((l) => l.key));
-  const mem = Object.fromEntries(Object.entries(prev?.mem || {}).filter(([k]) => keep.has(k)));
-  subs[endpoint] = { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, min, legs, mem, updatedAt: Date.now() };
+  const mem = Object.fromEntries(Object.entries(prev?.mem || {}).filter(([k]) => keep.has(k.split("#")[0])));
+  subs[endpoint] = { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, min, legs, mem, lastLeave: prev?.lastLeave || 0, updatedAt: Date.now() };
   await saveSubs(env, subs);
   return json({ ok: true, watching: legs.length }, 200, cors);
 }
@@ -724,7 +742,7 @@ async function runAlerts(env, now = Date.now()) {
     if (sub.legs.length !== before) {
       changed = true;
       const keep = new Set(sub.legs.map((l) => l.key));
-      for (const k of Object.keys(sub.mem)) if (!keep.has(k)) delete sub.mem[k];
+      for (const k of Object.keys(sub.mem)) if (!keep.has(k.split("#")[0])) delete sub.mem[k];
     }
     for (const leg of sub.legs) {
       if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 6e4 || leg.profile.boardSched < now - 2 * 6e4) continue;
@@ -748,16 +766,29 @@ async function runAlerts(env, now = Date.now()) {
   const pushes = [];
   for (const r of requests) {
     summary.requests++;
-    let vehicles;
+    let vehicles = null;
     try {
       vehicles = await fetchVehicles(env.BODS_API_KEY, r.line, r.box);
     } catch {
-      continue;
     }
     for (const j of r.js) {
-      const v = import_live.default.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile, now);
-      if (!v || v.matchedBy === "guess") continue;
-      const st = import_live.default.liveStatus(j.profile, j.boardIdx, v, now);
+      const v = vehicles && import_live.default.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile, now);
+      const sure = v && v.matchedBy !== "guess";
+      const st = sure ? import_live.default.liveStatus(j.profile, j.boardIdx, v, now) : null;
+      const quiet = !j.leg.belled && now - (j.sub.lastLeave || 0) < import_live.default.LEAVE_QUIET_MS;
+      if (j.leg.leaveAt && !j.sub.mem[`${j.leg.key}#leave`] && !quiet) {
+        const eta = st && st.state === "coming" ? st.eta : void 0;
+        const r2 = import_live.default.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
+        if (r2.due) {
+          j.sub.mem[`${j.leg.key}#leave`] = { type: "leave" };
+          j.sub.lastLeave = now;
+          changed = true;
+          const delay = st && st.state === "coming" ? st.delayMin : 0;
+          const m2 = import_live.default.alertMessage("leave", delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
+          pushes.push({ sub: j.sub, message: { title: `${m2.icon} ${m2.title}`, body: m2.body, tag: `${j.leg.key}#leave`, type: "leave" } });
+        }
+      }
+      if (!st) continue;
       let cur = null;
       if (st.state === "gone") cur = now < j.leg.profile.boardSched - 6e4 ? { state: "gone" } : null;
       else if (st.state === "coming") cur = { state: "live", delay: st.delayMin, eta: st.eta };
@@ -776,7 +807,7 @@ async function runAlerts(env, now = Date.now()) {
   for (const p of pushes) {
     if (!subs[p.sub.endpoint]) continue;
     try {
-      const r = await sendPush(p.sub, p.message, vapid(env), { ttl: 600, topic: p.message.tag });
+      const r = await sendPush(p.sub, p.message, vapid(env), { ttl: 600, topic: `${p.message.type}${p.message.tag}` });
       if (r.ok) summary.pushed++;
       if (r.gone) {
         delete subs[p.sub.endpoint];

@@ -116,3 +116,52 @@ test('test notification, and an expired phone subscription is removed', async ()
   assert.equal(s.removed, 1);
   assert.deepEqual(await kv.get('subs', 'json'), {});
 });
+
+test('"time to leave" reminder: once, at the right time, later for a late bus, works without live data', async () => {
+  pushStatus = 201; pushed.length = 0;
+  const board = profile.stops[BOARD].sched; // due 12 min from now
+  const walkLeg = (key, leaveAt) => ({ ...leg, key, leaveAt, walkMin: 8 });
+  const sub = async (legs) => post('/push/subscribe', { subscription: phone.sub, legs, min: 2 });
+  const leaveTitles = () => pushed.filter((p) => /Time to leave/.test(p.message.title)).map((p) => `${p.message.title} | ${p.message.body}`);
+
+  // On-time bus, leave at board − 8 min = 4 min from now.
+  delayMin = 0;
+  await sub([walkLeg('trip-y1|stop20', board - 8 * MIN)]);
+  await runAlerts(env, Date.now() + 2 * MIN);
+  assert.deepEqual(leaveTitles(), [], 'too early');
+  await runAlerts(env, board - 8 * MIN);
+  await runAlerts(env, board - 7 * MIN); // next minute: no repeat
+  assert.equal(leaveTitles().length, 1);
+  assert.match(leaveTitles()[0], /^🚶 Time to leave for the 18:15 Y1 bus \| Walk 8 min to .+\.$/);
+
+  // Straight after, an automatic reminder for the next option stays quiet…
+  pushed.length = 0;
+  await sub([walkLeg('next-option|stop20', board - 7 * MIN)]);
+  await runAlerts(env, board - 7 * MIN);
+  assert.deepEqual(leaveTitles(), [], 'quiet period after a reminder');
+  // …unless you tapped 🔔 on that journey.
+  await sub([{ ...walkLeg('belled|stop20', board - 7 * MIN), belled: true }]);
+  await runAlerts(env, board - 7 * MIN);
+  assert.equal(leaveTitles().length, 1);
+
+  // Bus 5 min late: the reminder moves ~4 min later (well after the quiet period).
+  pushed.length = 0; delayMin = 5;
+  const subs0 = await kv.get('subs', 'json'); for (const v of Object.values(subs0)) v.lastLeave = 0; await kv.put('subs', JSON.stringify(subs0));
+  await sub([walkLeg('late-run|stop20', board - 8 * MIN)]);
+  await runAlerts(env, board - 8 * MIN);
+  assert.deepEqual(leaveTitles(), [], 'bus is late, not time yet');
+  await runAlerts(env, board - 4 * MIN);
+  assert.equal(leaveTitles().length, 1);
+  assert.match(leaveTitles()[0], /running [45] min late, and this already allows for that/);
+
+  // BODS unreachable: falls back to the timetable leave time.
+  pushed.length = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => (String(url).startsWith('https://data.bus-data.dft.gov.uk/') ? new Response('down', { status: 503 }) : realFetch(url, opts));
+  const subs1 = await kv.get('subs', 'json'); for (const v of Object.values(subs1)) v.lastLeave = 0; await kv.put('subs', JSON.stringify(subs1));
+  await sub([walkLeg('no-live|stop20', board - 8 * MIN)]);
+  await runAlerts(env, board - 8 * MIN);
+  globalThis.fetch = realFetch;
+  assert.equal(leaveTitles().length, 1);
+  assert.doesNotMatch(leaveTitles()[0], /late/);
+});

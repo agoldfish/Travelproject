@@ -385,6 +385,7 @@
   function tick() {
     tickView();
     syncNative();
+    checkLeave();
   }
 
   function tickView() {
@@ -806,6 +807,44 @@
     writeJSON(ALERTED_KEY, alerted);
   }
 
+  /** "Time to leave" for the walk to the stop, for your next journey and any you've tapped 🔔 on. */
+  function leaveInfo(it) {
+    const l = it.legs.find((x) => isTransit(x.mode));
+    const walk = it.legs[0];
+    if (!l || !walk || walk.mode !== 'WALK' || walk.duration < 60) return null; // no walk, nothing to remind
+    return { l, leaveAt: +new Date(it.startTime), walkMin: Math.round(walk.duration / 60), boardSched: +new Date(l.from.scheduledDeparture || l.startTime) };
+  }
+
+  function checkLeave() {
+    if (!alertPrefs.on || !HOME || !state.from || atHome()) return;
+    const now = Date.now();
+    for (const it of watchedJourneys()) {
+      const info = leaveInfo(it);
+      if (!info) continue;
+      const { l } = info;
+      const key = `${l.tripId}|${l.from.stopId}#leave`;
+      if (alerted[key]) continue;
+      if (distM(state.from, { lat: l.from.lat, lon: l.from.lon }) <= AT_STOP_M) continue; // already there
+      // One reminder at a time: don't follow up with the next option a minute later, unless you tapped 🔔 on it.
+      const last = alerted['#lastLeave']?.at || 0;
+      if (now - last < HomeLive.LEAVE_QUIET_MS && !watched.has(itKey(it))) continue;
+      const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
+      const sure = ls?.state === 'coming' && !ls.guess;
+      const r = HomeLive.leaveReminder({ ...info, eta: sure ? ls.eta : undefined }, now);
+      if (!r.due) continue;
+      alerted[key] = { type: 'leave', at: now };
+      alerted['#lastLeave'] = { type: 'leave', at: now };
+      writeJSON(ALERTED_KEY, alerted);
+      const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
+      const m = HomeLive.alertMessage('leave', sure ? ls.delayMin : 0, { name, at: fmtTime(new Date(info.boardSched)), stop: l.from.name, walkMin: info.walkMin });
+      showBanner('leave', m.icon, m.title, m.body);
+      // With lock-screen alerts on, the Worker sends bus reminders; don't double up.
+      if (!(push.active && isBusLeg(l))) notify(`${m.icon} ${m.title}`, m.body, key);
+      if (alertPrefs.sound) chime('leave');
+      try { navigator.vibrate?.([200, 100, 200, 100, 200]); } catch { /* ignore */ }
+    }
+  }
+
   function fireAlert(type, l, cur, it, list) {
     const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
     const at = fmtTime(new Date(l.from.scheduledDeparture || l.startTime));
@@ -850,7 +889,7 @@
   function chime(kind) {
     try {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-      const notes = kind === 'good' ? [523, 784] : [659, 523];
+      const notes = kind === 'good' ? [523, 784] : kind === 'leave' ? [523, 659, 784] : [659, 523];
       notes.forEach((f, i) => {
         const o = audio.createOscillator(), g = audio.createGain();
         const t = audio.currentTime + i * 0.18;
@@ -882,12 +921,12 @@
     const btn = $('alertToggle');
     btn.classList.toggle('on', alertPrefs.on);
     btn.setAttribute('aria-pressed', String(alertPrefs.on));
-    btn.textContent = alertPrefs.on ? '🔔 Delay alerts on' : '🔕 Delay alerts off';
+    btn.textContent = alertPrefs.on ? '🔔 Alerts on' : '🔕 Alerts off';
     $('alertMin').value = String(alertPrefs.min);
     $('alertMin').disabled = !alertPrefs.on;
     const perm = 'Notification' in window ? Notification.permission : 'unsupported';
     $('pushTest').hidden = !(alertPrefs.on && push.active);
-    $('alertHint').textContent = !alertPrefs.on ? 'Get told when your bus or train is late, early or cancelled.'
+    $('alertHint').textContent = !alertPrefs.on ? 'Get told when it\'s time to leave, and when your bus or train is late, early or cancelled.'
       : push.active ? '🔒 Bus alerts reach your lock screen, even with the app closed. Train alerts need the app open.'
       : push.error ? `Alerts show here while the app is open. (Lock-screen alerts: ${push.error})`
       : perm === 'granted' ? 'Alerts appear here and as phone notifications.'
@@ -964,6 +1003,7 @@
       const now = Date.now();
       const legs = [];
       for (const it of watchedJourneys()) {
+        const info = leaveInfo(it);
         for (const l of it.legs) {
           if (!isBusLeg(l)) continue;
           const sched = +new Date(l.from.scheduledDeparture || l.startTime);
@@ -971,11 +1011,12 @@
           try {
             const profile = await getProfile(l);
             const boardIdx = HomeLive.boardingIndex(profile, l);
-            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), profile: HomeLive.compactProfile(profile, boardIdx) });
+            const leave = info && info.l === l ? { leaveAt: info.leaveAt, walkMin: info.walkMin, belled: watched.has(itKey(it)) } : {};
+            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), ...leave, profile: HomeLive.compactProfile(profile, boardIdx) });
           } catch { /* skip this leg */ }
         }
       }
-      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => l.key).sort()]);
+      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}`).sort()]);
       if (!force && sig === lastSync) return;
       await postJSON(`${proxyBase()}/push/subscribe`, { subscription: push.sub, legs: legs.slice(0, 6), min: alertPrefs.min });
       lastSync = sig; writeJSON(PUSH_SYNC_KEY, sig);

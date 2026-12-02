@@ -177,3 +177,24 @@ test('with no start information at all, the nearest bus on the route is a flagge
   // If any bus has start information, no guessing: it's either a match or not ours.
   assert.equal(L.matchVehicle([near, { line: 'Y1', journeyRef: '0001', vehicleRef: 'x' }], myLeg, profile, now), null);
 });
+
+test('leave reminder: fires at the leave time, shifts for a late bus, never stale', () => {
+  const leaveAt = Date.parse('2026-12-02T17:00:00Z');
+  const boardSched = leaveAt + 8 * MIN; // 8-minute walk
+  const at = (t) => L.leaveReminder({ leaveAt, boardSched }, t);
+  assert.equal(at(leaveAt - 2 * MIN).due, false);
+  assert.equal(at(leaveAt - 20e3).due, true);       // 20 s early is fine
+  assert.equal(at(leaveAt + 2 * MIN).due, true);    // opened a little late: still useful
+  assert.equal(at(leaveAt + 4 * MIN).due, false);   // too late to be useful
+  // Bus 5 min late: leave 4 min later (5 minus a minute's margin).
+  const late = L.leaveReminder({ leaveAt, boardSched, eta: boardSched + 5 * MIN }, leaveAt);
+  assert.equal(late.at, leaveAt + 4 * MIN);
+  assert.equal(late.due, false);
+  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta: boardSched + 5 * MIN }, leaveAt + 4 * MIN).due, true);
+  // An early bus doesn't make you leave earlier than planned (the plan already has you there on time).
+  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta: boardSched - 2 * MIN }, leaveAt).at, leaveAt);
+  // Wording
+  const m = L.alertMessage('leave', 3, { name: 'm1 bus', at: '17:08', stop: 'Cabot Circus', walkMin: 8 });
+  assert.equal(m.title, 'Time to leave for the 17:08 m1 bus');
+  assert.match(m.body, /^Walk 8 min to Cabot Circus\. It's running 3 min late/);
+});

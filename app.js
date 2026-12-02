@@ -344,18 +344,19 @@
       const dep = new Date(l.startTime);
       if (!isTransit(l.mode)) {
         const dist = l.distance ? ` · ${(l.distance / 1000).toFixed(1)} km` : '';
-        return `<li class="leg"><span class="badge walk">${m.e}</span><span class="what">Walk ${fmtDur(l.duration)}${dist}<small>to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}</small></span><span class="when">${fmtTime(dep)}</span></li>`;
+        return `<li class="leg walk"><span class="badge walk">${m.e}</span><span class="what">Walk ${fmtDur(l.duration)}<span class="muted">${dist}</span> to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}</span><span class="when">${fmtTime(dep)}</span></li>`;
       }
       const d = delayInfo(l.from, 'departure');
       let tag;
       if (l.cancelled) tag = '<small class="late cancel-tag">Cancelled</small>';
       else if (l.realTime && d != null) tag = d > 0 ? `<small class="late">+${d} min late</small>` : d < 0 ? `<small class="ontime">${-d} min early</small>` : '<small class="ontime">On time</small>';
       else tag = '<small style="color:var(--muted)">timetable</small>';
+      if (proxyUrl && isBusLeg(l) && !l.cancelled) tag = ''; // the live line underneath says it
       const track = l.from.track ? ` · plat ${esc(l.from.track)}` : '';
       const liveLine = proxyUrl && isBusLeg(l) ? `<span class="live-line" data-key="${esc(liveKey(l))}">looking for this bus…</span>` : '';
       return `<li class="leg">
         <span class="badge" style="background:${legColor(l)};color:${legText(l)}">${m.e} ${esc(legName(l))}</span>
-        <span class="what"><b>${esc(l.from.name)}</b>${track}<small>→ ${esc(l.headsign || l.to.name)} · get off ${esc(l.to.name)}</small>${liveLine}</span>
+        <span class="what"><b>${esc(l.from.name)}</b>${track}<small>→ ${esc(l.headsign || l.to.name)} · off at ${esc(l.to.name)}</small>${liveLine}</span>
         <span class="when ${l.cancelled ? 'cancel' : ''}">${fmtTime(dep)}${tag}</span>
       </li>`;
     }).join('');
@@ -363,10 +364,9 @@
     const fb = firstBus(it);
     return `<li class="card" data-start="${start.getTime()}" data-end="${end.getTime()}" data-bus="${fb ? esc(liveKey(fb)) : ''}">
       <div class="card-top">
-        <div class="leave"><span class="js-leave">${leaveText(start)}</span><small>Leave ${fmtTime(start)} · ${fmtDur(total)} · ${it.transfers} change${it.transfers === 1 ? '' : 's'}</small></div>
+        <div class="leave"><span class="js-leave">${leaveText(start)}</span><small>${fmtTime(start)} · ${fmtDur(total)} · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
+        <div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${cancelled ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(end)}</span></span></div>
         <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about delays on this journey">🔔</button>
-        <div class="arrive"><small>Home by</small><span class="t">${fmtTime(end)}</span>
-          <small><span class="chip js-chip"><span class="dot ${live ? 'live' : 'sched'}"></span>${cancelled ? 'disrupted' : live ? 'live' : 'timetable'}</span></small></div>
       </div>
       <div class="ribbon">${ribbon}<div class="progress-dot" hidden></div></div>
       <ul class="legs">${legs}</ul>
@@ -395,7 +395,7 @@
     document.querySelectorAll('.card').forEach((el) => {
       const s = +el.dataset.start + liveShift(el.dataset.bus), e = +el.dataset.end + liveShift(el.dataset.bus);
       el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone 😬' : leaveText(new Date(s));
-      const homeBy = el.querySelector('.arrive .t');
+      const homeBy = el.querySelector('.js-home');
       if (homeBy) homeBy.textContent = fmtTime(new Date(e));
       const dot = el.querySelector('.progress-dot');
       const now = Date.now();
@@ -705,9 +705,11 @@
     switch (ls?.state) {
       case 'coming': {
         const late = ls.delayMin > 0 ? `<span class="late">${ls.delayMin} min late</span>` : ls.delayMin < 0 ? `<span class="ontime">${-ls.delayMin} min early</span>` : '<span class="ontime">on time</span>';
-        const away = ls.waiting ? `waiting to start, ${ls.stopsAway === 0 ? 'here' : ls.stopsAway === 1 ? '1 stop away' : `${ls.stopsAway} stops away`}` : ls.stopsAway === 0 ? 'at your stop now!' : ls.stopsAway === 1 ? '1 stop away' : `${ls.stopsAway} stops away`;
+        const away = ls.waiting ? 'waiting to start' : ls.stopsAway === 0 ? 'at your stop now!' : ls.stopsAway === 1 ? '1 stop away' : `${ls.stopsAway} stops away`;
         const age = ls.ageSec > 120 ? ` · seen ${Math.round(ls.ageSec / 60)} min ago` : '';
-        const txt = `${b(ls.guess ? 'Live (best match)' : 'Live')} · ${away} · ${late} · due ${fmtTime(new Date(ls.eta))}${age}`;
+        // On the card a green dot (CSS) says "live"; only a best-match guess is spelled out.
+        const lead = plain ? (ls.guess ? 'Live (best match) · ' : 'Live · ') : ls.guess ? 'best match · ' : '';
+        const txt = `${lead}${b(away)} · ${late} · due ${fmtTime(new Date(ls.eta))}${age}`;
         return plain ? txt.replace(/<[^>]+>/g, '') : txt;
       }
       case 'gone': return 'This bus has already left your stop';
@@ -723,7 +725,7 @@
     document.querySelectorAll('.card').forEach((card) => {
       const ls = state.live.get(card.dataset.bus);
       const chip = card.querySelector('.js-chip');
-      if (ls?.state === 'coming' && chip && !chip.textContent.includes('disrupted')) chip.innerHTML = '<span class="dot live"></span>live';
+      if (ls?.state === 'coming' && chip && chip.title !== 'disrupted') { chip.innerHTML = '<span class="dot live"></span>'; chip.title = 'live times'; }
     });
     document.querySelectorAll('.live-line').forEach((el) => {
       const ls = state.live.get(el.dataset.key);

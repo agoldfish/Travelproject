@@ -28,6 +28,7 @@ let delayMin = 0;       // where the fake bus is relative to its timetable
 let simNow = null;      // pretend 'now' for the fake bus (null = real time)
 let pushStatus = 201;   // what the fake push service answers
 const pushed = [];
+const everyPush = []; // never cleared, for the no-emoji check
 const vapid = await generateVapidKeys();
 const phone = fakeSubscription('https://web.push.apple.com/QGuQyavXutnMQ');
 // Keys pasted with a stray space and new line, as happens in the dashboard, must still work.
@@ -53,6 +54,7 @@ globalThis.fetch = async (url, opts = {}) => {
   if (url.startsWith('https://data.bus-data.dft.gov.uk/')) return new Response(busXml(), { status: 200 });
   if (url.startsWith('https://web.push.apple.com/')) {
     pushed.push({ headers: opts.headers, message: JSON.parse(decrypt(opts.body, phone)) });
+    everyPush.push(pushed.at(-1));
     return new Response('', { status: pushStatus });
   }
   throw new Error('unexpected fetch ' + url);
@@ -88,7 +90,7 @@ test('late, later, back on time: one encrypted notification each, no repeats', a
   delayMin = 5;
   await runAlerts(env);
   await runAlerts(env); // same again: no repeat
-  assert.deepEqual(titles(), ['🐢 18:15 Y1 bus is 5 min late']);
+  assert.deepEqual(titles(), ['18:15 Y1 bus is 5 min late']);
   assert.match(pushed[0].message.body, new RegExp(`^Now due at ${st[BOARD].name} at \\d\\d:\\d\\d\\.$`));
   assert.equal(pushed[0].headers.Urgency, 'high');
   assert.match(pushed[0].headers.Authorization, /^vapid t=.+, k=/);
@@ -97,8 +99,8 @@ test('late, later, back on time: one encrypted notification each, no repeats', a
   delayMin = 0; await runAlerts(env);
   // The fake bus moves at a steady speed between stops, so allow a minute of rounding.
   assert.equal(titles().length, 3);
-  assert.match(titles()[1], /^🐌 18:15 Y1 bus is now [89] min late$/);
-  assert.equal(titles()[2], '✅ 18:15 Y1 bus is back on time');
+  assert.match(titles()[1], /^18:15 Y1 bus is now [89] min late$/);
+  assert.equal(titles()[2], '18:15 Y1 bus is back on time');
 });
 
 test('test notification, and an expired phone subscription is removed', async () => {
@@ -106,7 +108,7 @@ test('test notification, and an expired phone subscription is removed', async ()
   assert.equal(health.pushKeys, 'ok');
   const r = await post('/push/test', { endpoint: phone.sub.endpoint });
   assert.equal(r.status, 200);
-  assert.match(titles().at(-1), /alerts are working/);
+  assert.equal(titles().at(-1), 'Home Time alerts are working');
   // When Apple refuses, the reason comes back so the phone can show it.
   pushStatus = 403;
   const refused = await post('/push/test', { endpoint: phone.sub.endpoint });
@@ -133,7 +135,7 @@ test('"time to leave" reminder: once, at the right time, later for a late bus, w
   await runAlerts(env, board - 8 * MIN);
   await runAlerts(env, board - 7 * MIN); // next minute: no repeat
   assert.equal(leaveTitles().length, 1);
-  assert.match(leaveTitles()[0], /^🚶 Time to leave for the 18:15 Y1 bus \| Walk 8 min to .+\.$/);
+  assert.match(leaveTitles()[0], /^Time to leave for the 18:15 Y1 bus \| Walk 8 min to .+\.$/);
 
   // Straight after, an automatic reminder for the next option stays quiet…
   pushed.length = 0;
@@ -188,7 +190,7 @@ test('"get off soon": live 2 stops before, not before boarding, no repeat, timet
   simNow = st[ALIGHT - 1].sched;
   await runAlerts(env, simNow); // no repeat
   assert.equal(offTitles().length, 1);
-  assert.equal(offTitles()[0].split(' | ')[0], `🛎️ Get off soon: ${offName}`);
+  assert.equal(offTitles()[0].split(' | ')[0], `Get off soon: ${offName}`);
   assert.match(offTitles()[0], /\| 2 stops to go on the Y1 bus · due \d\d:\d\d\.$/);
 
   // No live data at all: 2 minutes before the timetabled arrival.
@@ -202,4 +204,11 @@ test('"get off soon": live 2 stops before, not before boarding, no repeat, timet
   globalThis.fetch = realFetch;
   assert.equal(offTitles().length, 1);
   assert.match(offTitles()[0], /Nearly there on the Y1 bus/);
+});
+
+test('lock-screen notifications have no emoji', () => {
+  const emoji = /\p{Extended_Pictographic}/u;
+  assert.ok(everyPush.length >= 8, `checked ${everyPush.length} notifications`);
+  const offending = everyPush.map((p) => p.message.title + ' ' + p.message.body).filter((t) => emoji.test(t));
+  assert.deepEqual(offending, []);
 });

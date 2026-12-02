@@ -25,7 +25,7 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-12-02b'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-02c'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
 const SUBS_KEY = 'subs';
@@ -223,7 +223,7 @@ async function testRoute(body, env, cors) {
   if (keys !== 'ok') return json({ error: `push keys problem: ${keys}` }, 500, cors);
   let r;
   try {
-    r = await sendPush(sub, { title: '🎉 Home Time alerts are working', body: "You'll get delay alerts here, even with the app closed.", tag: 'test' }, vapid(env), { ttl: 120 });
+    r = await sendPush(sub, { title: 'Home Time alerts are working', body: "You'll get delay alerts here, even with the app closed.", tag: 'test' }, vapid(env), { ttl: 120 });
   } catch (e) {
     return json({ error: `could not send to the push service: ${String(e && e.message || e).slice(0, 120)}` }, 502, cors);
   }
@@ -304,7 +304,7 @@ export async function runAlerts(env, now = Date.now()) {
           changed = true;
           const delay = st && st.state === 'coming' ? st.delayMin : 0;
           const m = HomeLive.alertMessage('leave', delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
-          pushes.push({ sub: j.sub, message: { title: `${m.icon} ${m.title}`, body: m.body, tag: `${j.leg.key}#leave`, type: 'leave' } });
+          pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: `${j.leg.key}#leave`, type: 'leave' } });
         }
       }
 
@@ -325,7 +325,7 @@ export async function runAlerts(env, now = Date.now()) {
           changed = true;
           const stopsAway = stAl && stAl.state === 'coming' ? stAl.stopsAway : undefined;
           const m = HomeLive.alertMessage('alight', delayMin, { name: j.leg.name, stop: j.leg.offStop || 'your stop', stopsAway, due: fmt(stAl && stAl.state === 'coming' ? stAl.eta : r3.arrive) });
-          pushes.push({ sub: j.sub, message: { title: `${m.icon} ${m.title}`, body: m.body, tag: `${j.leg.key}#off`, type: 'alight' } });
+          pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: `${j.leg.key}#off`, type: 'alight' } });
         }
       }
 
@@ -339,7 +339,7 @@ export async function runAlerts(env, now = Date.now()) {
       if (memory !== prev) { j.sub.mem[j.leg.key] = memory; changed = true; }
       if (!alert) continue;
       const m = HomeLive.alertMessage(alert, cur.delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, due: cur.eta ? fmt(cur.eta) : '' });
-      pushes.push({ sub: j.sub, message: { title: `${m.icon} ${m.title}`, body: m.body, tag: j.leg.key, type: alert } });
+      pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: j.leg.key, type: alert } });
     }
   }
 

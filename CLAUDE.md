@@ -25,7 +25,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
-- `tests/`: run `npm install` once, then `npm test`. There are 34 Node tests, with the real Y1 trip as a
+- `tests/`: run `npm install` once, then `npm test`. There are 35 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)
@@ -46,9 +46,13 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - A bus waiting at its first stop before its start time is correctly "on time". Choose test times and
   destinations where buses are already mid-route.
 
-## Status (29 Nov 2026)
-- Done and pushed: journey planner UI, live bus tracking, in-app delay alerts, and lock-screen Web Push
-  via the Worker.
+## Status (2 Dec 2026)
+- Done and live: journey planner UI, live bus tracking, "at the stop" view, alerts (delays, time to leave,
+  get off soon) in the app and as lock-screen Web Push via the Worker, Live Activity bridge for the iOS app,
+  compact journey cards.
+- Owner's style choices (2 Dec): no emoji in lock-screen notifications, live status lines or journey cards
+  (the bell is an SVG). In-app alert banners, the countdown ring and map pins keep theirs. A test fails if a
+  notification contains emoji.
 - Worker deployed (29 Nov 2026) at https://travelproject.fpgwyz676j.workers.dev, with the BODS key, push
   keys, KV storage and cron set up; `BODS_PROXY` in `app.js` points to it.
 - Real-data finding: First West of England often omits `OriginAimedDepartureTime`, but
@@ -61,5 +65,14 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - Verified 29 Nov 2026: a real test alert reached the owner's iPhone (home-screen app, Web Push via the Worker).
   If alerts break, check `/health` first: `pushKeys` must be "ok" (it caught a truncated private key once).
   After changing VAPID keys, the phone must turn Delay alerts off and on to re-subscribe.
-- The related native Live Activity app is a separate, dormant project in `agoldfish/iOS-thing`
-  (`home-time-live-activity/`).
+- The native iOS app (Live Activity) is in `agoldfish/iOS-thing` (`home-time-live-activity/`): Phase 1 code is
+  written but has never been compiled (no Mac reachable from cloud sessions). PR #2 there is open.
+
+## Deploy hiccups (known, not caused by code)
+- **GitHub Pages:** "pages build and deployment" sometimes fails pulling `ghcr.io/actions/jekyll-build-pages`
+  (EOF). It's on GitHub's side. A re-run can sit "queued" for a long time; the next merge to `main` also
+  republishes. Check with `gh api repos/agoldfish/Travelproject/actions/runs?per_page=3`.
+- **Cloudflare "Workers Builds" check on PR branches** fails instantly with an empty log (branch preview
+  builds). Production builds from `main` work. Ignore it, or turn off non-production branch builds in the
+  Worker's Settings → Build.
+- Merging uses `gh api -X PUT repos/agoldfish/Travelproject/pulls/N/merge` (REST; GraphQL `gh pr` is unavailable).

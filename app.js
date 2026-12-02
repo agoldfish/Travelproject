@@ -352,7 +352,7 @@
       else if (l.realTime && d != null) tag = d > 0 ? `<small class="late">+${d} min late</small>` : d < 0 ? `<small class="ontime">${-d} min early</small>` : '<small class="ontime">On time</small>';
       else tag = '<small style="color:var(--muted)">timetable</small>';
       const track = l.from.track ? ` · plat ${esc(l.from.track)}` : '';
-      const liveLine = proxyUrl && isBusLeg(l) ? `<span class="live-line" data-key="${esc(liveKey(l))}"><span class="sat">🛰️</span> looking for this bus…</span>` : '';
+      const liveLine = proxyUrl && isBusLeg(l) ? `<span class="live-line" data-key="${esc(liveKey(l))}">looking for this bus…</span>` : '';
       return `<li class="leg">
         <span class="badge" style="background:${legColor(l)};color:${legText(l)}">${m.e} ${esc(legName(l))}</span>
         <span class="what"><b>${esc(l.from.name)}</b>${track}<small>→ ${esc(l.headsign || l.to.name)} · get off ${esc(l.to.name)}</small>${liveLine}</span>
@@ -733,7 +733,7 @@
         tag.className = ls.delayMin > 0 ? 'late' : 'ontime';
         tag.textContent = ls.delayMin > 0 ? `+${ls.delayMin} min` : 'on time';
       }
-      el.innerHTML = `<span class="sat">🛰️</span> ${liveText(ls)}`;
+      el.innerHTML = liveText(ls);
     });
   }
 
@@ -870,7 +870,7 @@
       const m = HomeLive.alertMessage('leave', sure ? ls.delayMin : 0, { name, at: fmtTime(new Date(info.boardSched)), stop: l.from.name, walkMin: info.walkMin });
       showBanner('leave', m.icon, m.title, m.body);
       // With lock-screen alerts on, the Worker sends bus reminders; don't double up.
-      if (!(push.active && isBusLeg(l))) notify(`${m.icon} ${m.title}`, m.body, key);
+      if (!(push.active && isBusLeg(l))) notify(m.title, m.body, key); // notifications are plain text: no emoji
       if (alertPrefs.sound) chime('leave');
       try { navigator.vibrate?.([200, 100, 200, 100, 200]); } catch { /* ignore */ }
     }
@@ -903,7 +903,7 @@
         const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
         const m = HomeLive.alertMessage('alight', 0, { name, stop: l.to.name, due: fmtTime(new Date(res.arrive)) });
         showBanner('alight', m.icon, m.title, m.body);
-        if (!(push.active && isBusLeg(l))) notify(`${m.icon} ${m.title}`, m.body, key);
+        if (!(push.active && isBusLeg(l))) notify(m.title, m.body, key); // notifications are plain text: no emoji
         if (alertPrefs.sound) chime('leave');
         try { navigator.vibrate?.([300, 150, 300]); } catch { /* ignore */ }
       }
@@ -923,7 +923,7 @@
     const msg = [m.icon, m.title, m.body];
     showBanner(type, ...msg);
     // With lock-screen alerts on, the server sends bus notifications; don't double up.
-    if (!(push.active && isBusLeg(l))) notify(`${msg[0]} ${msg[1]}`, msg[2], `${l.tripId}|${l.from.stopId}`);
+    if (!(push.active && isBusLeg(l))) notify(msg[1], msg[2], `${l.tripId}|${l.from.stopId}`); // no emoji in notifications
     if (alertPrefs.sound) chime(type === 'recovered' ? 'good' : 'bad');
     try { navigator.vibrate?.(type === 'recovered' ? 80 : [120, 60, 120]); } catch { /* ignore */ }
   }

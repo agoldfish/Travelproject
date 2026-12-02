@@ -566,7 +566,7 @@ async function checkVapid({ publicKey, privateKey, subject }) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-02b";
+var WORKER_VERSION = "2026-12-02c";
 var CACHE_SECONDS = 10;
 var MAX_SPAN_DEG = 0.6;
 var SUBS_KEY = "subs";
@@ -759,7 +759,7 @@ async function testRoute(body, env, cors) {
   if (keys !== "ok") return json({ error: `push keys problem: ${keys}` }, 500, cors);
   let r;
   try {
-    r = await sendPush(sub, { title: "\u{1F389} Home Time alerts are working", body: "You'll get delay alerts here, even with the app closed.", tag: "test" }, vapid(env), { ttl: 120 });
+    r = await sendPush(sub, { title: "Home Time alerts are working", body: "You'll get delay alerts here, even with the app closed.", tag: "test" }, vapid(env), { ttl: 120 });
   } catch (e) {
     return json({ error: `could not send to the push service: ${String(e && e.message || e).slice(0, 120)}` }, 502, cors);
   }
@@ -830,7 +830,7 @@ async function runAlerts(env, now = Date.now()) {
           changed = true;
           const delay = st && st.state === "coming" ? st.delayMin : 0;
           const m2 = import_live.default.alertMessage("leave", delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
-          pushes.push({ sub: j.sub, message: { title: `${m2.icon} ${m2.title}`, body: m2.body, tag: `${j.leg.key}#leave`, type: "leave" } });
+          pushes.push({ sub: j.sub, message: { title: m2.title, body: m2.body, tag: `${j.leg.key}#leave`, type: "leave" } });
         }
       }
       if (j.alightIdx > j.boardIdx && j.leg.profile.alightSched && !j.sub.mem[`${j.leg.key}#off`]) {
@@ -848,7 +848,7 @@ async function runAlerts(env, now = Date.now()) {
           changed = true;
           const stopsAway = stAl && stAl.state === "coming" ? stAl.stopsAway : void 0;
           const m2 = import_live.default.alertMessage("alight", delayMin, { name: j.leg.name, stop: j.leg.offStop || "your stop", stopsAway, due: fmt(stAl && stAl.state === "coming" ? stAl.eta : r3.arrive) });
-          pushes.push({ sub: j.sub, message: { title: `${m2.icon} ${m2.title}`, body: m2.body, tag: `${j.leg.key}#off`, type: "alight" } });
+          pushes.push({ sub: j.sub, message: { title: m2.title, body: m2.body, tag: `${j.leg.key}#off`, type: "alight" } });
         }
       }
       if (!st) continue;
@@ -864,7 +864,7 @@ async function runAlerts(env, now = Date.now()) {
       }
       if (!alert) continue;
       const m = import_live.default.alertMessage(alert, cur.delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, due: cur.eta ? fmt(cur.eta) : "" });
-      pushes.push({ sub: j.sub, message: { title: `${m.icon} ${m.title}`, body: m.body, tag: j.leg.key, type: alert } });
+      pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: j.leg.key, type: alert } });
     }
   }
   for (const p of pushes) {

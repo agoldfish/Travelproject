@@ -335,8 +335,8 @@
     const ribbon = it.legs.map((l) => {
       const w = Math.max(4, (l.duration / total) * 100);
       const m = modeInfo(l.mode);
-      if (!isTransit(l.mode)) return `<div class="seg walk" style="flex:${w}" title="${m.label} ${fmtDur(l.duration)}"><span class="e">${m.e}</span></div>`;
-      return `<div class="seg" style="flex:${w};background:${legColor(l)};color:${legText(l)}" title="${esc(legName(l))}"><span class="e">${m.e}</span>${w > 14 ? esc(legName(l)) : ''}</div>`;
+      if (!isTransit(l.mode)) return `<div class="seg walk" style="flex:${w}" title="${m.label} ${fmtDur(l.duration)}"></div>`;
+      return `<div class="seg" style="flex:${w};background:${legColor(l)};color:${legText(l)}" title="${esc(legName(l))}">${w > 10 ? esc(legName(l)) : ''}</div>`;
     }).join('');
 
     const legs = it.legs.filter((l) => isTransit(l.mode) || l.duration > 180).map((l) => {
@@ -344,7 +344,7 @@
       const dep = new Date(l.startTime);
       if (!isTransit(l.mode)) {
         const dist = l.distance ? ` · ${(l.distance / 1000).toFixed(1)} km` : '';
-        return `<li class="leg walk"><span class="badge walk">${m.e}</span><span class="what">Walk ${fmtDur(l.duration)}<span class="muted">${dist}</span> to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}</span><span class="when">${fmtTime(dep)}</span></li>`;
+        return `<li class="leg walk"><span class="what">Walk ${fmtDur(l.duration)}<span class="muted">${dist}</span> to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}</span><span class="when">${fmtTime(dep)}</span></li>`;
       }
       const d = delayInfo(l.from, 'departure');
       let tag;
@@ -355,7 +355,7 @@
       const track = l.from.track ? ` · plat ${esc(l.from.track)}` : '';
       const liveLine = proxyUrl && isBusLeg(l) ? `<span class="live-line" data-key="${esc(liveKey(l))}">looking for this bus…</span>` : '';
       return `<li class="leg">
-        <span class="badge" style="background:${legColor(l)};color:${legText(l)}">${m.e} ${esc(legName(l))}</span>
+        <span class="badge" style="background:${legColor(l)};color:${legText(l)}">${esc(legName(l))}</span>
         <span class="what"><b>${esc(l.from.name)}</b>${track}<small>→ ${esc(l.headsign || l.to.name)} · off at ${esc(l.to.name)}</small>${liveLine}</span>
         <span class="when ${l.cancelled ? 'cancel' : ''}">${fmtTime(dep)}${tag}</span>
       </li>`;
@@ -366,7 +366,7 @@
       <div class="card-top">
         <div class="leave"><span class="js-leave">${leaveText(start)}</span><small>${fmtTime(start)} · ${fmtDur(total)} · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
         <div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${cancelled ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(end)}</span></span></div>
-        <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about delays on this journey">🔔</button>
+        <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about this journey"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg></button>
       </div>
       <div class="ribbon">${ribbon}<div class="progress-dot" hidden></div></div>
       <ul class="legs">${legs}</ul>
@@ -375,8 +375,8 @@
 
   function leaveText(start) {
     const m = minsUntil(start);
-    if (m < -0.5) return 'On the way 🏃';
-    if (m < 1) return 'Leave now! 🏃';
+    if (m < -0.5) return 'On the way';
+    if (m < 1) return 'Leave now!';
     if (m < 60) return `Leave in ${Math.floor(m)} min`;
     return `Leave at ${fmtTime(start)}`;
   }
@@ -394,7 +394,7 @@
     const list = visible();
     document.querySelectorAll('.card').forEach((el) => {
       const s = +el.dataset.start + liveShift(el.dataset.bus), e = +el.dataset.end + liveShift(el.dataset.bus);
-      el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone 😬' : leaveText(new Date(s));
+      el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : leaveText(new Date(s));
       const homeBy = el.querySelector('.js-home');
       if (homeBy) homeBy.textContent = fmtTime(new Date(e));
       const dot = el.querySelector('.progress-dot');

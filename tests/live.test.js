@@ -198,3 +198,33 @@ test('leave reminder: fires at the leave time, shifts for a late bus, never stal
   assert.equal(m.title, 'Time to leave for the 17:08 m1 bus');
   assert.match(m.body, /^Walk 8 min to Cabot Circus\. It's running 3 min late/);
 });
+
+test('get-off reminder: alighting stop found, slim route reaches it, timing rules', () => {
+  // Board at stop 20, get off at stop 30 of the real Y1 trip.
+  const ALIGHT = 30;
+  const offLeg = { ...myLeg, to: { stopId: leg.intermediateStops[ALIGHT - 1].stopId, scheduledArrival: new Date(st[ALIGHT].sched).toISOString() } };
+  assert.equal(L.alightingIndex(profile, offLeg, BOARD), ALIGHT);
+  const slim = L.restoreProfile(L.compactProfile(profile, BOARD, ALIGHT));
+  assert.equal(slim.profile.stops[slim.alightIdx].sched, st[ALIGHT].sched);
+  assert.equal(slim.profile.stops[slim.boardIdx].sched, st[BOARD].sched);
+  // Live: a bus 2 stops before the alighting stop counts 2 stops away there.
+  const now = st[ALIGHT - 2].sched;
+  const live = L.liveStatus(slim.profile, slim.alightIdx, vehicleAt(ALIGHT - 2, now), now);
+  assert.equal(live.stopsAway, 2);
+  // Timing rules
+  const departAt = st[BOARD].sched, arriveAt = st[ALIGHT].sched;
+  const r = (t, extra = {}) => L.alightReminder({ departAt, arriveAt, ...extra }, t);
+  assert.equal(r(departAt - 5 * MIN, { distanceM: 100 }).due, false, 'not on the bus yet');
+  assert.equal(r(departAt + MIN).due, false);
+  assert.equal(r(departAt + MIN, { stopsAway: 2 }).why, 'stops');
+  assert.equal(r(departAt + MIN, { distanceM: 450 }).why, 'near');
+  assert.equal(r(arriveAt - 90e3).why, 'time');
+  assert.equal(r(arriveAt + 5 * MIN).due, false, 'too late');
+  // A late bus moves the time-based reminder later.
+  assert.equal(r(arriveAt - 90e3, { delayMs: 4 * MIN }).due, false);
+  assert.equal(r(arriveAt + 3 * MIN, { delayMs: 4 * MIN }).due, true);
+  // Wording
+  const m = L.alertMessage('alight', 0, { name: 'm1 bus', stop: 'Bristol Parkway Stn', stopsAway: 2, due: '17:42' });
+  assert.equal(m.title, 'Get off soon: Bristol Parkway Stn');
+  assert.equal(m.body, '2 stops to go on the m1 bus · due 17:42.');
+});

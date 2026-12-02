@@ -25,7 +25,7 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-12-02'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-02b'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
 const SUBS_KEY = 'subs';
@@ -180,8 +180,10 @@ function cleanLeg(l) {
   const walkMin = Number.isFinite(l.walkMin) && l.walkMin >= 0 && l.walkMin < 120 ? Math.round(l.walkMin) : null;
   return {
     key: l.key, line: l.line, name: l.name, stop: l.stop, at: l.at, leaveAt, walkMin, belled: l.belled === true,
+    offStop: str(l.offStop, 120) ? l.offStop : null,
     profile: {
       pts: p.pts, startSched: p.startSched, boardSched: p.boardSched, boardStopId: str(p.boardStopId, 120) ? p.boardStopId : null,
+      alightSched: Number.isFinite(p.alightSched) ? p.alightSched : null, alightStopId: str(p.alightStopId, 120) ? p.alightStopId : null,
       stops: p.stops.map((s) => ({ name: s.name || '', stopId: str(s.stopId, 120) ? s.stopId : null, lat: s.lat, lon: s.lon, sched: s.sched })),
     },
   };
@@ -249,16 +251,20 @@ export async function runAlerts(env, now = Date.now()) {
   for (const sub of Object.values(subs)) {
     summary.subs++;
     const before = sub.legs.length;
-    sub.legs = sub.legs.filter((l) => l.profile.boardSched > now - 10 * 60e3); // drop journeys that are over
+    // Drop journeys that are over: 10 min after you get off (or after boarding, if we don't know where).
+    sub.legs = sub.legs.filter((l) => (l.profile.alightSched || l.profile.boardSched) > now - 10 * 60e3);
     if (sub.legs.length !== before) {
       changed = true;
       const keep = new Set(sub.legs.map((l) => l.key));
       for (const k of Object.keys(sub.mem)) if (!keep.has(k.split('#')[0])) delete sub.mem[k];
     }
     for (const leg of sub.legs) {
-      if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 60e3 || leg.profile.boardSched < now - 2 * 60e3) continue;
-      const { profile, boardIdx } = HomeLive.restoreProfile(leg.profile);
-      jobs.push({ sub, leg, profile, boardIdx, box: HomeLive.searchBox(profile, boardIdx) });
+      const until = leg.profile.alightSched ? leg.profile.alightSched + 5 * 60e3 : leg.profile.boardSched + 2 * 60e3;
+      if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 60e3 || now > until) continue;
+      const { profile, boardIdx, alightIdx } = HomeLive.restoreProfile(leg.profile);
+      // Before boarding, look for the bus up to your stop; once it should have left, up to where you get off.
+      const onBoard = alightIdx > boardIdx && now >= leg.profile.boardSched - 2 * 60e3;
+      jobs.push({ sub, leg, profile, boardIdx, alightIdx, box: HomeLive.searchBox(profile, onBoard ? alightIdx : boardIdx) });
     }
   }
   summary.tracked = jobs.length;
@@ -299,6 +305,27 @@ export async function runAlerts(env, now = Date.now()) {
           const delay = st && st.state === 'coming' ? st.delayMin : 0;
           const m = HomeLive.alertMessage('leave', delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
           pushes.push({ sub: j.sub, message: { title: `${m.icon} ${m.title}`, body: m.body, tag: `${j.leg.key}#leave`, type: 'leave' } });
+        }
+      }
+
+      // "Get off soon": live stops-away to where you get off once the bus has passed your boarding stop,
+      // otherwise the timetable plus the last delay we saw.
+      if (j.alightIdx > j.boardIdx && j.leg.profile.alightSched && !j.sub.mem[`${j.leg.key}#off`]) {
+        const stAl = st && st.state === 'gone' ? HomeLive.liveStatus(j.profile, j.alightIdx, v, now) : null;
+        const known = j.sub.mem[j.leg.key];
+        const delayMin = stAl && stAl.state === 'coming' ? stAl.delayMin : st && st.state === 'coming' ? st.delayMin : known && Number.isFinite(known.delay) ? known.delay : 0;
+        const r3 = HomeLive.alightReminder({
+          departAt: j.leg.profile.boardSched,
+          arriveAt: j.leg.profile.alightSched,
+          delayMs: delayMin * 60e3,
+          stopsAway: stAl && stAl.state === 'coming' ? stAl.stopsAway : undefined,
+        }, now);
+        if (r3.due) {
+          j.sub.mem[`${j.leg.key}#off`] = { type: 'alight' };
+          changed = true;
+          const stopsAway = stAl && stAl.state === 'coming' ? stAl.stopsAway : undefined;
+          const m = HomeLive.alertMessage('alight', delayMin, { name: j.leg.name, stop: j.leg.offStop || 'your stop', stopsAway, due: fmt(stAl && stAl.state === 'coming' ? stAl.eta : r3.arrive) });
+          pushes.push({ sub: j.sub, message: { title: `${m.icon} ${m.title}`, body: m.body, tag: `${j.leg.key}#off`, type: 'alight' } });
         }
       }
 

@@ -17,13 +17,15 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   map, tabs, delay alerts (banners, chime, notifications) and the push subscription.
 - `live.js`: bus maths shared by the app and the Worker. It matches the BODS vehicle to the trip, gives
   delay, stops away and ETA, decides alerts (`decideAlert`, with hysteresis), times the walk-to-the-stop
-  reminder (`leaveReminder`, one at a time via `LEAVE_QUIET_MS`) and words them (`alertMessage`).
+  reminder (`leaveReminder`, one at a time via `LEAVE_QUIET_MS`), times the "get off soon" alert
+  (`alightReminder`, with `alightingIndex` and the route copy reaching the get-off stop) and words them
+  (`alertMessage`). The app keeps the journey you're on (`riding()`) watched until you arrive.
 - `sw.js`: offline shell, push handler, notification click. Bump `CACHE` when shell files change.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push
   subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
-- `tests/`: run `npm install` once, then `npm test`. There are 32 Node tests, with the real Y1 trip as a
+- `tests/`: run `npm install` once, then `npm test`. There are 34 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)

@@ -385,7 +385,9 @@
   function tick() {
     tickView();
     syncNative();
+    if (HOME && !atHome()) updateRiding(visible());
     checkLeave();
+    checkAlight();
   }
 
   function tickView() {
@@ -626,6 +628,7 @@
   }
 
   const profiles = new Map(); // tripId → Promise<profile>
+  const lastDelay = new Map(); // leg key → last live delay in ms (used once you're on board)
   function getProfile(leg) {
     const tripId = leg.tripId;
     if (!profiles.has(tripId)) {
@@ -685,6 +688,7 @@
           if (!v) { state.live.set(key, { state: Date.now() < start ? 'notyet' : 'nosignal' }); continue; }
           const st = HomeLive.liveStatus(j.profile, j.boardIdx, v);
           if (st.state === 'coming') st.shift = Math.max(0, st.eta - j.profile.stops[j.boardIdx].sched - 60e3); // keep a minute in hand
+          if (st.state === 'coming' && !st.guess) lastDelay.set(key, st.delayMin * 60e3);
           state.live.set(key, st);
         }
       }));
@@ -780,9 +784,36 @@
 
   /** Your next journey plus any you've tapped 🔔 on. */
   function watchedJourneys(list = visible()) {
-    if (!list.length) return [];
-    const next = nextJourney(list);
-    return list.filter((it) => it === next || watched.has(itKey(it)));
+    const out = [];
+    if (list.length) {
+      const next = nextJourney(list);
+      out.push(...list.filter((it) => it === next || watched.has(itKey(it))));
+    }
+    // The journey you're on stays watched until you arrive, even after re-planning from the bus.
+    const r = riding();
+    if (r && !out.some((it) => itKey(it) === itKey(r))) out.push(r);
+    return out;
+  }
+
+  /* ---------------- the journey you're on ----------------
+   * When the countdown moves on from a journey because its start time has passed, assume you took it,
+   * and keep it until 10 minutes after it should arrive. Used for "get off soon".
+   */
+  let ridingNow = null;   // { it, until }
+  let lastNext = null;
+  function riding() {
+    if (ridingNow && Date.now() > ridingNow.until) ridingNow = null;
+    return ridingNow ? ridingNow.it : null;
+  }
+  function updateRiding(list) {
+    const now = Date.now();
+    const next = list.length ? nextJourney(list) : null;
+    const already = ridingNow && itKey(ridingNow.it) === (lastNext && itKey(lastNext));
+    if (lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
+      ridingNow = { it: lastNext, until: +new Date(lastNext.endTime) + shiftOf(lastNext) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
+      syncPush();
+    }
+    lastNext = next && minsUntil(new Date(next.startTime)) > -0.5 ? next : lastNext;
   }
 
   function checkAlerts() {
@@ -842,6 +873,40 @@
       if (!(push.active && isBusLeg(l))) notify(`${m.icon} ${m.title}`, m.body, key);
       if (alertPrefs.sound) chime('leave');
       try { navigator.vibrate?.([200, 100, 200, 100, 200]); } catch { /* ignore */ }
+    }
+  }
+
+  function checkAlight() {
+    if (!alertPrefs.on || !HOME || !state.from || atHome()) return;
+    const r = riding();
+    const journeys = r ? [r] : [];
+    // Also belled journeys that are under way.
+    for (const it of watchedJourneys()) if (it !== r && watched.has(itKey(it)) && Date.now() >= +new Date(it.startTime)) journeys.push(it);
+    const now = Date.now();
+    const here = state.from.source === 'manual' ? null : state.from;
+    for (const it of journeys) {
+      // If you haven't moved from where the journey started, you probably didn't take it.
+      if (it === r && ridingNow?.startedFrom && here && distM(here, ridingNow.startedFrom) < 250 && now > +new Date(it.startTime) + 5 * 60e3) continue;
+      for (const l of it.legs) {
+        if (!isTransit(l.mode)) continue;
+        const key = `${l.tripId}|${l.to.stopId}#off`;
+        if (alerted[key]) continue;
+        const res = HomeLive.alightReminder({
+          departAt: +new Date(l.from.scheduledDeparture || l.startTime),
+          arriveAt: +new Date(l.to.scheduledArrival || l.endTime),
+          delayMs: isBusLeg(l) ? lastDelay.get(liveKey(l)) || 0 : (delayInfo(l.to, 'arrival') || 0) * 60e3,
+          distanceM: here ? distM(here, { lat: l.to.lat, lon: l.to.lon }) : undefined,
+        }, now);
+        if (!res.due) continue;
+        alerted[key] = { type: 'alight', at: now };
+        writeJSON(ALERTED_KEY, alerted);
+        const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
+        const m = HomeLive.alertMessage('alight', 0, { name, stop: l.to.name, due: fmtTime(new Date(res.arrive)) });
+        showBanner('alight', m.icon, m.title, m.body);
+        if (!(push.active && isBusLeg(l))) notify(`${m.icon} ${m.title}`, m.body, key);
+        if (alertPrefs.sound) chime('leave');
+        try { navigator.vibrate?.([300, 150, 300]); } catch { /* ignore */ }
+      }
     }
   }
 
@@ -1007,12 +1072,14 @@
         for (const l of it.legs) {
           if (!isBusLeg(l)) continue;
           const sched = +new Date(l.from.scheduledDeparture || l.startTime);
-          if (sched < now - 2 * 60e3 || sched > now + 3 * 3600e3) continue;
+          const arrive = +new Date(l.to.scheduledArrival || l.endTime);
+          if (arrive < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
           try {
             const profile = await getProfile(l);
             const boardIdx = HomeLive.boardingIndex(profile, l);
+            const alightIdx = HomeLive.alightingIndex(profile, l, boardIdx);
             const leave = info && info.l === l ? { leaveAt: info.leaveAt, walkMin: info.walkMin, belled: watched.has(itKey(it)) } : {};
-            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), ...leave, profile: HomeLive.compactProfile(profile, boardIdx) });
+            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
           } catch { /* skip this leg */ }
         }
       }

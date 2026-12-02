@@ -25,6 +25,7 @@ const leg = { key: 'trip-y1|stop20', line: 'Y1', name: 'Y1 bus', stop: st[BOARD]
 // Fakes.
 const kv = { data: new Map(), writes: 0, async get(k, t) { const v = this.data.get(k); return v == null ? null : t === 'json' ? JSON.parse(v) : v; }, async put(k, v) { this.writes++; this.data.set(k, v); } };
 let delayMin = 0;       // where the fake bus is relative to its timetable
+let simNow = null;      // pretend 'now' for the fake bus (null = real time)
 let pushStatus = 201;   // what the fake push service answers
 const pushed = [];
 const vapid = await generateVapidKeys();
@@ -35,13 +36,13 @@ globalThis.caches = { default: { async match() {}, async put() {} } };
 
 function busXml() {
   // Put the bus where the timetable had it `delayMin` minutes ago.
-  const t = Date.now() - delayMin * MIN;
+  const t = (simNow ?? Date.now()) - delayMin * MIN;
   let i = 0; st.forEach((s, k) => { if (s.sched <= t) i = k; });
   const a = st[i], b = st[Math.min(i + 1, st.length - 1)];
   const f = b.sched > a.sched ? Math.min(1, Math.max(0, (t - a.sched) / (b.sched - a.sched))) : 0;
   const lat = a.lat + f * (b.lat - a.lat), lon = a.lon + f * (b.lon - a.lon);
   return `<Siri xmlns="http://www.siri.org.uk/siri"><ServiceDelivery><VehicleMonitoringDelivery>
-    <VehicleActivity><RecordedAtTime>${new Date().toISOString()}</RecordedAtTime><MonitoredVehicleJourney>
+    <VehicleActivity><RecordedAtTime>${new Date(simNow ?? Date.now()).toISOString()}</RecordedAtTime><MonitoredVehicleJourney>
       <LineRef>y1</LineRef><PublishedLineName>Y1</PublishedLineName><OperatorRef>FBRI</OperatorRef>
       <OriginAimedDepartureTime>${new Date(profile.startSched).toISOString()}</OriginAimedDepartureTime>
       <VehicleLocation><Longitude>${lon}</Longitude><Latitude>${lat}</Latitude></VehicleLocation><VehicleRef>FBRI-1</VehicleRef>
@@ -164,4 +165,41 @@ test('"time to leave" reminder: once, at the right time, later for a late bus, w
   globalThis.fetch = realFetch;
   assert.equal(leaveTitles().length, 1);
   assert.doesNotMatch(leaveTitles()[0], /late/);
+});
+
+test('"get off soon": live 2 stops before, not before boarding, no repeat, timetable fallback', async () => {
+  pushStatus = 201; pushed.length = 0; delayMin = 0;
+  const ALIGHT = 30;
+  const offName = st[ALIGHT].name;
+  const offLeg = (key) => ({ ...leg, key, offStop: offName, profile: L.compactProfile(profile, BOARD, ALIGHT) });
+  await post('/push/subscribe', { subscription: phone.sub, legs: [offLeg('ride|stop20')], min: 2 });
+  const offTitles = () => pushed.filter((p) => /Get off soon/.test(p.message.title)).map((p) => `${p.message.title} | ${p.message.body}`);
+
+  simNow = st[BOARD - 3].sched; // bus not at your stop yet
+  await runAlerts(env, simNow);
+  assert.deepEqual(offTitles(), [], 'not before boarding');
+
+  simNow = st[ALIGHT - 4].sched; // on board, 4 stops to go
+  await runAlerts(env, simNow);
+  assert.deepEqual(offTitles(), [], '4 stops to go is too early');
+
+  simNow = st[ALIGHT - 2].sched; // 2 stops to go
+  await runAlerts(env, simNow);
+  simNow = st[ALIGHT - 1].sched;
+  await runAlerts(env, simNow); // no repeat
+  assert.equal(offTitles().length, 1);
+  assert.equal(offTitles()[0].split(' | ')[0], `🛎️ Get off soon: ${offName}`);
+  assert.match(offTitles()[0], /\| 2 stops to go on the Y1 bus · due \d\d:\d\d\.$/);
+
+  // No live data at all: 2 minutes before the timetabled arrival.
+  pushed.length = 0; simNow = null;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => (String(url).startsWith('https://data.bus-data.dft.gov.uk/') ? new Response('down', { status: 503 }) : realFetch(url, opts));
+  await post('/push/subscribe', { subscription: phone.sub, legs: [offLeg('ride2|stop20')], min: 2 });
+  await runAlerts(env, st[ALIGHT].sched - 3 * MIN);
+  assert.deepEqual(offTitles(), []);
+  await runAlerts(env, st[ALIGHT].sched - 90e3);
+  globalThis.fetch = realFetch;
+  assert.equal(offTitles().length, 1);
+  assert.match(offTitles()[0], /Nearly there on the Y1 bus/);
 });

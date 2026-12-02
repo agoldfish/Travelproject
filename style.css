@@ -188,6 +188,7 @@ main { max-width: 640px; margin: 0 auto; padding: 16px 16px calc(env(safe-area-i
 .alert.a-recovered { border-left-color: var(--live); }
 .alert.a-early { border-left-color: var(--accent-2); }
 .alert.a-leave { border-left-color: var(--live); }
+.alert.a-alight { border-left-color: #7048e8; }
 .alert .a-icon { font-size: 28px; line-height: 1; animation: wiggle 1.2s ease-in-out 2; }
 .alert .a-text b { display: block; font-weight: 800; }
 .alert .a-text small { display: block; color: var(--muted); font-weight: 700; margin-top: 2px; }

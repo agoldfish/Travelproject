@@ -7,8 +7,9 @@ A small free **Cloudflare Worker** does two jobs for the app:
    moving 🚌 on the map.
 2. **Lock-screen alerts: time to leave, and delays.** Your phone tells the Worker which buses you're watching. Once a
    minute the Worker checks them itself and sends a notification when it's **time to leave** for the
-   stop (later if the bus is running late), or when the bus is late, gets later, is early, is back on
-   time or has left your stop early. **This works even when the app is closed.**
+   stop (later if the bus is running late), when the bus is late, gets later, is early, is back on
+   time or has left your stop early, and **when you're nearly at your stop** ("get off soon", once the
+   bus is 2 stops away). **This works even when the app is closed.**
 
 Setup takes about 15 minutes in the Cloudflare dashboard, and nothing needs installing apart from
 running one Node command on your Mac.

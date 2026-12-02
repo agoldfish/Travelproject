@@ -381,8 +381,16 @@
     return `Leave at ${fmtTime(start)}`;
   }
 
-  /* Per-second updates: countdowns, hero ring, progress dot */
+  /* Per-second updates: countdowns, hero ring, progress dot, and the iPhone Live Activity */
   function tick() {
+    tickView();
+    syncNative();
+    if (HOME && !atHome()) updateRiding(visible());
+    checkLeave();
+    checkAlight();
+  }
+
+  function tickView() {
     const list = visible();
     document.querySelectorAll('.card').forEach((el) => {
       const s = +el.dataset.start + liveShift(el.dataset.bus), e = +el.dataset.end + liveShift(el.dataset.bus);
@@ -477,6 +485,87 @@
     return true;
   }
 
+  /* ---------------- native iPhone app: Live Activity bridge ----------------
+   * When Home Time runs inside the native iOS app (iOS-thing/home-time-live-activity), the app exposes
+   * window.webkit.messageHandlers.liveActivity. We send it the journey you're about to take, and it shows
+   * it on the lock screen and in the Dynamic Island. In a normal browser this does nothing.
+   *   { action: 'start' | 'update' | 'end', id, attributes: {...}, state: {...} }   (times are epoch ms)
+   */
+  const nativeLA = () => window.webkit?.messageHandlers?.liveActivity;
+  const LA_WINDOW_MIN = 60; // only show journeys leaving within the hour
+  let laSent = { id: null, json: '' };
+  const cssHex = (c) => ({ 'var(--bus)': '#e4007c', 'var(--train)': '#0a493e', 'var(--walk)': '#9aa0b4' }[c] || c);
+
+  /** The journey and leg the Live Activity should show right now, or null. Mirrors the countdown. */
+  function laJourney(list) {
+    if (!list.length || !state.from || !HOME || atHome()) return null;
+    const here = departuresHere(list);
+    if (here.length) return { it: here[0].it, l: here[0].l, a: here[0].a, atStop: true };
+    const it = nextJourney(list);
+    const l = it && it.legs.find((x) => isTransit(x.mode));
+    if (!l || +new Date(it.endTime) < Date.now()) return null;
+    return { it, l, a: arrivalAt(l), atStop: false };
+  }
+
+  function laPayload(j) {
+    const { it, l, a, atStop } = j;
+    const now = Date.now();
+    const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
+    const sched = +new Date(l.from.scheduledDeparture || l.startTime);
+    const shift = Math.max(0, a.t - sched);
+    const leaveAt = +new Date(it.startTime) + shiftOf(it);
+    let status;
+    if (l.cancelled) status = 'cancelled';
+    else if (ls?.state === 'gone') status = 'gone';
+    else if (ls?.waiting) status = 'waiting';
+    else if (atStop) status = a.t - now <= 30e3 ? 'due' : 'atStop';
+    else if (leaveAt > now) status = 'walking';
+    else status = 'coming';
+    const delay = a.src === 'live' ? a.ls.delayMin : a.src === 'realtime' ? (a.delay || 0) : 0;
+    return {
+      action: 'update',
+      id: itKey(it),
+      attributes: {
+        line: legName(l),
+        lineColorHex: cssHex(legColor(l)).replace('#', ''),
+        mode: isRail(l.mode) ? 'train' : 'bus',
+        boardStop: l.from.name,
+        headsign: l.headsign || l.to.name,
+      },
+      state: {
+        status,
+        leaveAt: !atStop && leaveAt > now ? leaveAt : null, // no 'leave at' once you're at the stop
+        dueAt: a.t,
+        homeBy: +new Date(it.endTime) + shift,
+        delayMin: delay,
+        stopsAway: ls?.state === 'coming' ? ls.stopsAway : null,
+        // How far through the wait we are: 0 when 30 min out, 1 when the bus is due.
+        progress: Math.max(0, Math.min(1, 1 - (a.t - now) / (30 * 60e3))),
+        live: a.src !== 'timetable' && !(ls && ls.guess),
+      },
+    };
+  }
+
+  /** Tell the native app about the journey, only when something meaningful changed. */
+  function syncNative() {
+    const bridge = nativeLA();
+    if (!bridge) return;
+    const j = laJourney(visible());
+    const show = j && (j.atStop || (j.a.t - Date.now()) / 60000 <= LA_WINDOW_MIN);
+    if (!show) {
+      if (laSent.id) { bridge.postMessage({ action: 'end', id: laSent.id }); laSent = { id: null, json: '' }; }
+      return;
+    }
+    const msg = laPayload(j);
+    // progress changes every second; the Live Activity animates time itself, so leave it out of the comparison.
+    const key = JSON.stringify({ ...msg.state, progress: Math.round(msg.state.progress * 10) / 10 }) + JSON.stringify(msg.attributes);
+    if (msg.id === laSent.id && key === laSent.json) return;
+    if (laSent.id && laSent.id !== msg.id) bridge.postMessage({ action: 'end', id: laSent.id });
+    msg.action = msg.id === laSent.id ? 'update' : 'start';
+    bridge.postMessage(msg);
+    laSent = { id: msg.id, json: key };
+  }
+
   const shiftOf = (it) => { const b = firstBus(it); return b ? liveShift(liveKey(b)) : 0; };
   const busGone = (it) => { const b = firstBus(it); return b && state.live.get(liveKey(b))?.state === 'gone'; };
   /** The journey the countdown is for: the first one you can still make. */
@@ -539,6 +628,7 @@
   }
 
   const profiles = new Map(); // tripId → Promise<profile>
+  const lastDelay = new Map(); // leg key → last live delay in ms (used once you're on board)
   function getProfile(leg) {
     const tripId = leg.tripId;
     if (!profiles.has(tripId)) {
@@ -598,6 +688,7 @@
           if (!v) { state.live.set(key, { state: Date.now() < start ? 'notyet' : 'nosignal' }); continue; }
           const st = HomeLive.liveStatus(j.profile, j.boardIdx, v);
           if (st.state === 'coming') st.shift = Math.max(0, st.eta - j.profile.stops[j.boardIdx].sched - 60e3); // keep a minute in hand
+          if (st.state === 'coming' && !st.guess) lastDelay.set(key, st.delayMin * 60e3);
           state.live.set(key, st);
         }
       }));
@@ -693,9 +784,36 @@
 
   /** Your next journey plus any you've tapped 🔔 on. */
   function watchedJourneys(list = visible()) {
-    if (!list.length) return [];
-    const next = nextJourney(list);
-    return list.filter((it) => it === next || watched.has(itKey(it)));
+    const out = [];
+    if (list.length) {
+      const next = nextJourney(list);
+      out.push(...list.filter((it) => it === next || watched.has(itKey(it))));
+    }
+    // The journey you're on stays watched until you arrive, even after re-planning from the bus.
+    const r = riding();
+    if (r && !out.some((it) => itKey(it) === itKey(r))) out.push(r);
+    return out;
+  }
+
+  /* ---------------- the journey you're on ----------------
+   * When the countdown moves on from a journey because its start time has passed, assume you took it,
+   * and keep it until 10 minutes after it should arrive. Used for "get off soon".
+   */
+  let ridingNow = null;   // { it, until }
+  let lastNext = null;
+  function riding() {
+    if (ridingNow && Date.now() > ridingNow.until) ridingNow = null;
+    return ridingNow ? ridingNow.it : null;
+  }
+  function updateRiding(list) {
+    const now = Date.now();
+    const next = list.length ? nextJourney(list) : null;
+    const already = ridingNow && itKey(ridingNow.it) === (lastNext && itKey(lastNext));
+    if (lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
+      ridingNow = { it: lastNext, until: +new Date(lastNext.endTime) + shiftOf(lastNext) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
+      syncPush();
+    }
+    lastNext = next && minsUntil(new Date(next.startTime)) > -0.5 ? next : lastNext;
   }
 
   function checkAlerts() {
@@ -718,6 +836,78 @@
     // Forget alerts for journeys more than 6 hours old.
     for (const [k, v] of Object.entries(alerted)) if (now - v.at > 6 * 3600e3) delete alerted[k];
     writeJSON(ALERTED_KEY, alerted);
+  }
+
+  /** "Time to leave" for the walk to the stop, for your next journey and any you've tapped 🔔 on. */
+  function leaveInfo(it) {
+    const l = it.legs.find((x) => isTransit(x.mode));
+    const walk = it.legs[0];
+    if (!l || !walk || walk.mode !== 'WALK' || walk.duration < 60) return null; // no walk, nothing to remind
+    return { l, leaveAt: +new Date(it.startTime), walkMin: Math.round(walk.duration / 60), boardSched: +new Date(l.from.scheduledDeparture || l.startTime) };
+  }
+
+  function checkLeave() {
+    if (!alertPrefs.on || !HOME || !state.from || atHome()) return;
+    const now = Date.now();
+    for (const it of watchedJourneys()) {
+      const info = leaveInfo(it);
+      if (!info) continue;
+      const { l } = info;
+      const key = `${l.tripId}|${l.from.stopId}#leave`;
+      if (alerted[key]) continue;
+      if (distM(state.from, { lat: l.from.lat, lon: l.from.lon }) <= AT_STOP_M) continue; // already there
+      // One reminder at a time: don't follow up with the next option a minute later, unless you tapped 🔔 on it.
+      const last = alerted['#lastLeave']?.at || 0;
+      if (now - last < HomeLive.LEAVE_QUIET_MS && !watched.has(itKey(it))) continue;
+      const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
+      const sure = ls?.state === 'coming' && !ls.guess;
+      const r = HomeLive.leaveReminder({ ...info, eta: sure ? ls.eta : undefined }, now);
+      if (!r.due) continue;
+      alerted[key] = { type: 'leave', at: now };
+      alerted['#lastLeave'] = { type: 'leave', at: now };
+      writeJSON(ALERTED_KEY, alerted);
+      const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
+      const m = HomeLive.alertMessage('leave', sure ? ls.delayMin : 0, { name, at: fmtTime(new Date(info.boardSched)), stop: l.from.name, walkMin: info.walkMin });
+      showBanner('leave', m.icon, m.title, m.body);
+      // With lock-screen alerts on, the Worker sends bus reminders; don't double up.
+      if (!(push.active && isBusLeg(l))) notify(`${m.icon} ${m.title}`, m.body, key);
+      if (alertPrefs.sound) chime('leave');
+      try { navigator.vibrate?.([200, 100, 200, 100, 200]); } catch { /* ignore */ }
+    }
+  }
+
+  function checkAlight() {
+    if (!alertPrefs.on || !HOME || !state.from || atHome()) return;
+    const r = riding();
+    const journeys = r ? [r] : [];
+    // Also belled journeys that are under way.
+    for (const it of watchedJourneys()) if (it !== r && watched.has(itKey(it)) && Date.now() >= +new Date(it.startTime)) journeys.push(it);
+    const now = Date.now();
+    const here = state.from.source === 'manual' ? null : state.from;
+    for (const it of journeys) {
+      // If you haven't moved from where the journey started, you probably didn't take it.
+      if (it === r && ridingNow?.startedFrom && here && distM(here, ridingNow.startedFrom) < 250 && now > +new Date(it.startTime) + 5 * 60e3) continue;
+      for (const l of it.legs) {
+        if (!isTransit(l.mode)) continue;
+        const key = `${l.tripId}|${l.to.stopId}#off`;
+        if (alerted[key]) continue;
+        const res = HomeLive.alightReminder({
+          departAt: +new Date(l.from.scheduledDeparture || l.startTime),
+          arriveAt: +new Date(l.to.scheduledArrival || l.endTime),
+          delayMs: isBusLeg(l) ? lastDelay.get(liveKey(l)) || 0 : (delayInfo(l.to, 'arrival') || 0) * 60e3,
+          distanceM: here ? distM(here, { lat: l.to.lat, lon: l.to.lon }) : undefined,
+        }, now);
+        if (!res.due) continue;
+        alerted[key] = { type: 'alight', at: now };
+        writeJSON(ALERTED_KEY, alerted);
+        const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
+        const m = HomeLive.alertMessage('alight', 0, { name, stop: l.to.name, due: fmtTime(new Date(res.arrive)) });
+        showBanner('alight', m.icon, m.title, m.body);
+        if (!(push.active && isBusLeg(l))) notify(`${m.icon} ${m.title}`, m.body, key);
+        if (alertPrefs.sound) chime('leave');
+        try { navigator.vibrate?.([300, 150, 300]); } catch { /* ignore */ }
+      }
+    }
   }
 
   function fireAlert(type, l, cur, it, list) {
@@ -764,7 +954,7 @@
   function chime(kind) {
     try {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-      const notes = kind === 'good' ? [523, 784] : [659, 523];
+      const notes = kind === 'good' ? [523, 784] : kind === 'leave' ? [523, 659, 784] : [659, 523];
       notes.forEach((f, i) => {
         const o = audio.createOscillator(), g = audio.createGain();
         const t = audio.currentTime + i * 0.18;
@@ -796,12 +986,12 @@
     const btn = $('alertToggle');
     btn.classList.toggle('on', alertPrefs.on);
     btn.setAttribute('aria-pressed', String(alertPrefs.on));
-    btn.textContent = alertPrefs.on ? '🔔 Delay alerts on' : '🔕 Delay alerts off';
+    btn.textContent = alertPrefs.on ? '🔔 Alerts on' : '🔕 Alerts off';
     $('alertMin').value = String(alertPrefs.min);
     $('alertMin').disabled = !alertPrefs.on;
     const perm = 'Notification' in window ? Notification.permission : 'unsupported';
     $('pushTest').hidden = !(alertPrefs.on && push.active);
-    $('alertHint').textContent = !alertPrefs.on ? 'Get told when your bus or train is late, early or cancelled.'
+    $('alertHint').textContent = !alertPrefs.on ? 'Get told when it\'s time to leave, and when your bus or train is late, early or cancelled.'
       : push.active ? '🔒 Bus alerts reach your lock screen, even with the app closed. Train alerts need the app open.'
       : push.error ? `Alerts show here while the app is open. (Lock-screen alerts: ${push.error})`
       : perm === 'granted' ? 'Alerts appear here and as phone notifications.'
@@ -878,18 +1068,22 @@
       const now = Date.now();
       const legs = [];
       for (const it of watchedJourneys()) {
+        const info = leaveInfo(it);
         for (const l of it.legs) {
           if (!isBusLeg(l)) continue;
           const sched = +new Date(l.from.scheduledDeparture || l.startTime);
-          if (sched < now - 2 * 60e3 || sched > now + 3 * 3600e3) continue;
+          const arrive = +new Date(l.to.scheduledArrival || l.endTime);
+          if (arrive < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
           try {
             const profile = await getProfile(l);
             const boardIdx = HomeLive.boardingIndex(profile, l);
-            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), profile: HomeLive.compactProfile(profile, boardIdx) });
+            const alightIdx = HomeLive.alightingIndex(profile, l, boardIdx);
+            const leave = info && info.l === l ? { leaveAt: info.leaveAt, walkMin: info.walkMin, belled: watched.has(itKey(it)) } : {};
+            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
           } catch { /* skip this leg */ }
         }
       }
-      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => l.key).sort()]);
+      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}`).sort()]);
       if (!force && sig === lastSync) return;
       await postJSON(`${proxyBase()}/push/subscribe`, { subscription: push.sub, legs: legs.slice(0, 6), min: alertPrefs.min });
       lastSync = sig; writeJSON(PUSH_SYNC_KEY, sig);

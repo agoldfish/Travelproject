@@ -106,9 +106,11 @@
    * A small copy of a profile, enough to track the bus up to your stop (and a little past it),
    * so the server can do the same maths without downloading the whole trip again.
    */
-  function compactProfile(profile, boardIdx) {
+  function compactProfile(profile, boardIdx, alightIdx = -1) {
     const board = profile.stops[boardIdx];
-    const lo = board.dist - 30000, hi = board.dist + 1500;
+    const alight = alightIdx > boardIdx ? profile.stops[alightIdx] : null;
+    // From up to 30 km before your stop (where the bus may be now) to just past where you get off.
+    const lo = board.dist - 30000, hi = Math.max(board.dist + 1500, alight ? alight.dist + 300 : 0);
     const pts = [];
     let last = -Infinity;
     profile.pts.forEach((p, i) => {
@@ -118,18 +120,25 @@
     });
     const stops = profile.stops
       .map((s, i) => ({ s, i }))
-      .filter(({ s, i }) => i <= boardIdx + 3 && s.dist >= lo && s.dist <= hi)
+      .filter(({ s, i }) => i <= Math.max(boardIdx + 3, alight ? alightIdx + 1 : 0) && s.dist >= lo && s.dist <= hi)
       .map(({ s }) => ({ name: s.name, stopId: s.stopId, lat: +s.lat.toFixed(5), lon: +s.lon.toFixed(5), sched: s.sched }));
-    return { pts, stops, startSched: profile.startSched, boardStopId: board.stopId, boardSched: board.sched };
+    const out = { pts, stops, startSched: profile.startSched, boardStopId: board.stopId, boardSched: board.sched };
+    if (alight) { out.alightStopId = alight.stopId; out.alightSched = alight.sched; }
+    return out;
   }
 
-  /** Rebuild a profile from compactProfile() output. Returns { profile, boardIdx }. */
+  /** Rebuild a profile from compactProfile() output. Returns { profile, boardIdx, alightIdx }. */
   function restoreProfile(c) {
     const profile = profileFromPoints(c.pts, c.stops);
     profile.startSched = c.startSched;
     let boardIdx = profile.stops.findIndex((s) => s.stopId === c.boardStopId && s.sched === c.boardSched);
     if (boardIdx < 0) boardIdx = profile.stops.findIndex((s) => s.sched === c.boardSched);
-    return { profile, boardIdx: Math.max(0, boardIdx) };
+    let alightIdx = -1;
+    if (Number.isFinite(c.alightSched)) {
+      alightIdx = profile.stops.findIndex((s, k) => k > boardIdx && s.stopId === c.alightStopId && s.sched === c.alightSched);
+      if (alightIdx < 0) alightIdx = profile.stops.findIndex((s, k) => k > boardIdx && s.sched === c.alightSched);
+    }
+    return { profile, boardIdx: Math.max(0, boardIdx), alightIdx };
   }
 
   /**
@@ -217,6 +226,20 @@
     let bi = 0;
     st.forEach((s, i) => { if (Math.abs(s.sched - want) < Math.abs(st[bi].sched - want)) bi = i; });
     return bi;
+  }
+
+  /** Index of the stop where you get off (after your boarding stop), or -1. */
+  function alightingIndex(profile, leg, boardIdx = 0) {
+    const st = profile.stops;
+    const want = ms(leg.to.scheduledArrival) || ms(leg.endTime);
+    let i = st.findIndex((s, k) => k > boardIdx && s.stopId && s.stopId === leg.to.stopId && Math.abs(s.sched - want) < 120e3);
+    if (i < 0) i = st.findIndex((s, k) => k > boardIdx && s.stopId && s.stopId === leg.to.stopId);
+    if (i < 0 && Number.isFinite(want)) {
+      let best = -1;
+      st.forEach((s, k) => { if (k > boardIdx && (best < 0 || Math.abs(s.sched - want) < Math.abs(st[best].sched - want))) best = k; });
+      i = best;
+    }
+    return i;
   }
 
   /** Minutes past midnight, UK time (handles summer time). */
@@ -361,11 +384,60 @@
       case 'recovered': return { icon: '✅', title: `${t} is back on time`, body: `Due at ${info.stop} at ${info.due || info.at}.` };
       case 'gone': return { icon: '😬', title: `${t} has already left ${info.stop}`, body: `It left early.${alt}` };
       case 'cancelled': return { icon: '❌', title: `${t} is cancelled`, body: `It was due from ${info.stop}.${alt}` };
+      case 'alight': {
+        const left = info.stopsAway === 0 ? 'Next stop!' : info.stopsAway === 1 ? '1 stop to go' : info.stopsAway ? `${info.stopsAway} stops to go` : 'Nearly there';
+        return { icon: '🛎️', title: `Get off soon: ${info.stop}`, body: `${left} on the ${info.name}${info.due ? ` · due ${info.due}` : ''}.` };
+      }
+      case 'leave': {
+        const walk = info.walkMin ? `Walk ${info.walkMin} min to ${info.stop}.` : `Head to ${info.stop}.`;
+        const live = delay > 0 ? ` It's running ${delay} min late, and this already allows for that.` : delay < 0 ? ` It's running ${-delay} min early.` : '';
+        return { icon: '🚶', title: `Time to leave for the ${t}`, body: walk + live };
+      }
       default: return null;
     }
   }
 
-  const api = { ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+  /**
+   * "Time to leave" reminder for walking to the stop.
+   *   leaveAt:    planned time to start walking (ms)
+   *   boardSched: timetabled departure from your stop (ms)
+   *   eta:        live estimate of the bus reaching your stop (ms), if known
+   * A late bus gives you extra time, minus a minute's safety margin (same as the app's countdown).
+   * Returns { at, due }: `at` is when to leave; `due` is true when the reminder should fire now
+   * (from 30 s before `at` until 3 min after; later than that it would be stale).
+   */
+  function leaveReminder({ leaveAt, boardSched, eta }, now = Date.now()) {
+    if (!Number.isFinite(leaveAt) || !Number.isFinite(boardSched)) return { at: NaN, due: false };
+    const shift = Number.isFinite(eta) ? Math.max(0, eta - boardSched - 60e3) : 0;
+    const at = leaveAt + shift;
+    const due = now >= at - 30e3 && now <= at + 3 * 60e3 && now < boardSched + shift;
+    return { at, due };
+  }
+
+  /**
+   * "Get off soon" reminder for the stop where you get off. Fires on whichever comes first:
+   *   - stopsAway (from live bus tracking) is 2 or fewer
+   *   - distanceM (from the phone's GPS) is within 600 m
+   *   - 2 minutes before the expected arrival (timetable + last known delay)
+   * Only once the bus should have left your boarding stop, and not more than 3 min after arrival.
+   *   { departAt, arriveAt, delayMs, stopsAway, distanceM }
+   */
+  function alightReminder({ departAt, arriveAt, delayMs = 0, stopsAway, distanceM }, now = Date.now()) {
+    if (!Number.isFinite(arriveAt)) return { due: false, why: null };
+    const shift = Math.max(0, delayMs || 0);
+    const arrive = arriveAt + shift;
+    if (Number.isFinite(departAt) && now < departAt + shift - 60e3) return { due: false, why: null }; // not on it yet
+    if (now > arrive + 3 * 60e3) return { due: false, why: null }; // too late to help
+    if (Number.isFinite(stopsAway) && stopsAway <= 2) return { due: true, why: 'stops', arrive };
+    if (Number.isFinite(distanceM) && distanceM <= 600) return { due: true, why: 'near', arrive };
+    if (now >= arrive - 2 * 60e3) return { due: true, why: 'time', arrive };
+    return { due: false, why: null, arrive };
+  }
+
+  /** After a leave reminder, wait this long before an automatic one for a different journey. */
+  const LEAVE_QUIET_MS = 8 * 60e3;
+
+  const api = { alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomeLive = api;
 })(typeof self !== 'undefined' ? self : this);

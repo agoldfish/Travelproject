@@ -25,27 +25,23 @@
     <div class="cloud c2" aria-hidden="true"></div>
     <div class="sky-inner">
       <div class="title-row">
-        <h1>Home Time <span class="house" aria-hidden="true">🏡</span></h1>
+        <h1>Home Time</h1>
         <button id="refreshBtn" class="icon-btn" aria-label="Refresh">⟳</button>
       </div>
-      <p class="dest">Live buses &amp; trains, wherever you are</p>
-
-      <div class="hero" id="hero">
-        <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
-          <circle class="ring-bg" cx="60" cy="60" r="52"/>
-          <circle class="ring-fg" id="ringFg" cx="60" cy="60" r="52"/>
-        </svg>
-        <div class="hero-text">
+      <div class="hero-row">
+        <div class="hero" id="hero">
+          <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-bg" cx="60" cy="60" r="52"/>
+            <circle class="ring-fg" id="ringFg" cx="60" cy="60" r="52"/>
+          </svg>
+          <div class="hero-big" id="heroBig">…</div>
+        </div>
+        <div class="hero-info">
           <div class="hero-label" id="heroLabel">Finding you…</div>
-          <div class="hero-big" id="heroBig">📍</div>
           <div class="hero-sub" id="heroSub">&nbsp;</div>
+          <div class="home-by" id="homeBy"></div>
         </div>
       </div>
-      <div class="home-by" id="homeBy"></div>
-    </div>
-    <div class="road" aria-hidden="true">
-      <div class="road-line"></div>
-      <div class="driver" id="driver">🚌</div>
     </div>
   </header>
 
@@ -57,19 +53,19 @@
     </section>
     <section class="from-bar">
       <span class="from-label">To</span>
-      <span id="homeName" class="from-name">🏡 not set</span>
+      <span id="homeName" class="from-name">not set</span>
       <button id="changeHome" class="link-btn">set home</button>
     </section>
     <form id="fromForm" class="from-form" hidden>
       <input id="fromInput" type="search" placeholder="Type a place, stop or postcode" autocomplete="off">
       <button type="submit" class="pill">Go</button>
-      <button type="button" id="useGps" class="pill ghost">📍 Use GPS</button>
+      <button type="button" id="useGps" class="pill ghost">Use GPS</button>
       <ul id="suggestions" class="suggestions"></ul>
     </form>
 
     <section class="alert-bar">
-      <button id="alertToggle" class="alert-toggle" aria-pressed="false">🔕 Alerts off</button>
-      <label class="alert-min">for delays of
+      <button id="alertToggle" class="alert-toggle" aria-pressed="false">Alerts off</button>
+      <label class="alert-min">delays of
         <select id="alertMin">
           <option value="1">1+ min</option>
           <option value="2">2+ min</option>
@@ -83,9 +79,9 @@
     </section>
 
     <nav class="tabs" role="tablist">
-      <button class="tab active" data-filter="all" role="tab">✨ Best</button>
-      <button class="tab" data-filter="bus" role="tab">🚌 Bus only</button>
-      <button class="tab" data-filter="train" role="tab">🚆 With train</button>
+      <button class="tab active" data-filter="all" role="tab">Best</button>
+      <button class="tab" data-filter="bus" role="tab">Bus only</button>
+      <button class="tab" data-filter="train" role="tab">With train</button>
     </nav>
 
     <div id="alerts" class="alerts" aria-live="assertive"></div>

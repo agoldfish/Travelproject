@@ -50,9 +50,13 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - Done and live: journey planner UI, live bus tracking, "at the stop" view, alerts (delays, time to leave,
   get off soon) in the app and as lock-screen Web Push via the Worker, Live Activity bridge for the iOS app,
   compact journey cards.
-- Owner's style choices (2 Dec): no emoji in lock-screen notifications, live status lines or journey cards
-  (the bell is an SVG). In-app alert banners, the countdown ring and map pins keep theirs. A test fails if a
-  notification contains emoji.
+- Owner's style choices (2–4 Dec): compact layout. No emoji in lock-screen notifications, live status lines,
+  journey cards (the bell is an SVG) or anywhere in the top area (sky header, countdown ring, From/To,
+  Alerts row, tabs). Only the in-app alert banners, map pins and empty-list messages keep emoji. A test fails
+  if a notification contains emoji. The header is ~170 px: small title, ring (104 px) with details beside it.
+- "On the bus" (`riding()`): set when you were at a stop for a bus (`waitingAt`) and move >150 m away once
+  it's due; falls back to "the countdown moved past it". While riding: no leave reminders, and being near
+  home doesn't count as home until that bus reaches your stop.
 - Worker deployed (29 Nov 2026) at https://travelproject.fpgwyz676j.workers.dev, with the BODS key, push
   keys, KV storage and cron set up; `BODS_PROXY` in `app.js` points to it.
 - Real-data finding: First West of England often omits `OriginAimedDepartureTime`, but

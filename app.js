@@ -57,12 +57,18 @@
   function saveHome(h) {
     HOME = h;
     try { localStorage.setItem(HOME_KEY, JSON.stringify(h)); } catch { /* ignore */ }
-    $('homeName').textContent = `🏡 ${h.name}`; $('changeHome').textContent = 'change';
+    $('homeName').textContent = h.name; $('changeHome').textContent = 'change';
     state.all = []; state.lastFetch = 0;
     if (state.from) refresh(true); else startFromGps();
   }
   let HOME = loadHome();
-  const atHome = () => !!(HOME && state.from && distM(state.from, HOME) < 250);
+  // Near home counts as home, except while you're still on the bus that goes past it (until it reaches your stop).
+  const atHome = () => {
+    if (!(HOME && state.from && distM(state.from, HOME) < 250)) return false;
+    const r = typeof riding === 'function' ? riding() : null;
+    const lastRide = r && [...r.legs].reverse().find((l) => isTransit(l.mode));
+    return !(lastRide && Date.now() < +new Date(lastRide.to.scheduledArrival || lastRide.endTime) + 60e3);
+  };
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtTime = (d) => d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
@@ -138,7 +144,7 @@
   }
 
   async function startFromGps() {
-    setHero('Finding you…', '📍', 'Allow location for live trips');
+    setHero('Finding you…', '…', 'Allow location for live trips');
     try {
       const p = await locate();
       setFrom(p);
@@ -148,7 +154,7 @@
       const saved = store.get();
       if (saved) { setFrom(saved); status(`${e.message} — using ${saved.name}`); }
       else if (!HOME) { promptForHome(); status(e.message + '. Search for home below.', true); }
-      else { openFromForm('from'); setHero('Where are you?', '🤔', 'Type a place below'); status(e.message + '. Type where you are instead.', true); }
+      else { openFromForm('from'); setHero('Where are you?', '?', 'Type a place below'); status(e.message + '. Type where you are instead.', true); }
     }
   }
 
@@ -164,7 +170,7 @@
     state.editing = mode;
     $('fromForm').hidden = false;
     $('fromInput').placeholder = mode === 'home' ? 'Home address or postcode' : 'Type a place, stop or postcode';
-    $('useGps').textContent = mode === 'home' ? "📍 I'm at home now" : '📍 Use GPS';
+    $('useGps').textContent = mode === 'home' ? "I'm at home now" : 'Use GPS';
     $('fromInput').focus();
   }
   let suggestTimer, suggestCtl;
@@ -179,8 +185,8 @@
         const gb = list.filter((x) => x.country === 'GB' || !x.country).slice(0, 6);
         $('suggestions').innerHTML = gb.map((x, i) => {
           const area = (x.areas || []).filter((a) => a.adminLevel >= 6 && a.adminLevel <= 10).map((a) => a.name).slice(0, 2).join(', ');
-          const icon = x.type === 'STOP' ? (x.modes || []).some(isRail) ? '🚉' : '🚏' : '📍';
-          return `<li data-i="${i}">${icon} ${esc(x.name)}<small>${esc(area)}</small></li>`;
+          const kind = x.type === 'STOP' ? ((x.modes || []).some(isRail) ? 'Station' : 'Stop') : '';
+          return `<li data-i="${i}">${esc(x.name)}<small>${[kind, area].filter(Boolean).map(esc).join(' · ')}</small></li>`;
         }).join('');
         $('suggestions').querySelectorAll('li').forEach((li) => li.addEventListener('click', () => {
           const x = gb[+li.dataset.i];
@@ -237,7 +243,7 @@
       render();
     } catch (e) {
       if (e.name === 'AbortError') return;
-      status(navigator.onLine ? `Couldn't reach the journey planner (${e.message}). Retrying soon…` : 'You are offline 📴', true);
+      status(navigator.onLine ? `Couldn't reach the journey planner (${e.message}). Retrying soon…` : 'You are offline', true);
       if (!state.all.length) $('journeys').innerHTML = '';
     } finally {
       if (!signal.aborted) { state.loading = false; $('refreshBtn').classList.remove('spin'); }
@@ -275,6 +281,8 @@
     $('hero').classList.toggle('at-stop', atStop);
     $('heroLabel').textContent = label;
     $('heroBig').innerHTML = big;
+    // A clock time ("18:45") is wider than a countdown, so it gets a smaller size to fit the ring.
+    $('heroBig').classList.toggle('clock', /^\d{2}:\d{2}$/.test($('heroBig').textContent));
     $('heroSub').textContent = sub || ' ';
     $('ringFg').style.strokeDashoffset = String(326.7 * (1 - Math.max(0, Math.min(1, frac))));
     $('hero').classList.toggle('urgent', urgent);
@@ -291,7 +299,7 @@
     const ol = $('journeys');
 
     if (atHome()) {
-      setHero("You're", '🏡', 'home already! Kettle on? ☕', 1);
+      setHero("You're home", 'Home', 'Kettle on?', 1);
       $('homeBy').innerHTML = '';
       ol.innerHTML = '<li class="empty"><div class="big">🎉</div><b>Welcome home!</b></li>';
       drawMap(null); return;
@@ -301,7 +309,7 @@
       ol.innerHTML = state.all.length || state.lastFetch
         ? `<li class="empty"><div class="big">🦗</div><b>No ${state.filter === 'train' ? 'train ' : state.filter === 'bus' ? 'bus ' : ''}journeys found right now.</b><br>${state.filter !== 'all' ? 'Try the ✨ Best tab.' : 'Services may have finished for the night — try a taxi 🚕'}</li>`
         : '';
-      if (state.lastFetch) setHero('No trips', '😴', 'Nothing running soon');
+      if (state.lastFetch) setHero('No trips', '–', 'Nothing running soon');
       $('homeBy').innerHTML = '';
       drawMap(null); return;
     }
@@ -410,14 +418,12 @@
     const start = new Date(+new Date(next.startTime) + sh), end = new Date(+new Date(next.endTime) + sh);
     const m = minsUntil(start);
     const firstT = next.legs.find((l) => isTransit(l.mode));
-    const em = firstT ? modeInfo(firstT.mode).e : '🚶';
     const ls = firstT && isBusLeg(firstT) ? state.live.get(liveKey(firstT)) : null;
     const liveTxt = ls?.state === 'coming' ? (ls.delayMin > 0 ? ` · ${ls.delayMin} min late` : ' · on time') : '';
     const catchTxt = firstT ? `for the ${legName(firstT)} ${modeInfo(firstT.mode).label.toLowerCase()}${liveTxt}` : 'walk home';
-    $('driver').textContent = em;
 
     if (m <= 0.5) {
-      setHero('Go go go!', em, `${catchTxt} from ${firstT ? firstT.from.name : 'here'}`, 1, true);
+      setHero('Leave now', 'Go', `${catchTxt} from ${firstT ? firstT.from.name : 'here'}`, 1, true);
     } else if (m < 60) {
       const mm = Math.floor(m), ss = Math.floor((m - mm) * 60);
       const big = m < 10 ? `${mm}:${String(ss).padStart(2, '0')}` : `${mm}<small>min</small>`;
@@ -425,7 +431,7 @@
     } else {
       setHero('Next trip', fmtTime(start), catchTxt, 0);
     }
-    $('homeBy').innerHTML = `<span>🏡 Home by ${fmtTime(end)}</span>`;
+    $('homeBy').textContent = `Home by ${fmtTime(end)}`;
   }
 
   /* ---------------- at the stop ---------------- */
@@ -463,7 +469,6 @@
     const now = Date.now();
     const m = (a.t - now) / 60000;
     const name = legName(l);
-    const em = modeInfo(l.mode).e;
     let detail;
     if (a.src === 'live') {
       const ls = a.ls;
@@ -476,12 +481,10 @@
       detail = 'timetable time';
     }
     const big = m <= 0.25 ? 'Due' : m < 10 ? `${Math.floor(m)}:${String(Math.floor((m % 1) * 60)).padStart(2, '0')}` : m < 60 ? `${Math.round(m)}<small>min</small>` : fmtTime(new Date(a.t));
-    const label = `🚏 ${l.from.name}`.length > 22 ? `🚏 ${l.from.name.slice(0, 19)}…` : `🚏 ${l.from.name}`;
-    setHero(label, big, `${name} ${em} ${detail}`, 1 - Math.max(0, m) / 15, m < 1, true);
-    $('driver').textContent = em;
+    setHero(`At ${l.from.name}`, big, `${name} · ${detail}`, 1 - Math.max(0, m) / 15, m < 1, true);
     const end = new Date(+new Date(it.endTime) + Math.max(0, a.t - +new Date(l.from.scheduledDeparture || l.startTime)));
     const then = more[0] ? ` · then ${legName(more[0].l)} ${fmtTime(new Date(more[0].a.t))}` : '';
-    $('homeBy').innerHTML = `<span>🏡 Home by ${fmtTime(end)}${esc(then)}</span>`;
+    $('homeBy').textContent = `Home by ${fmtTime(end)}${then}`;
     return true;
   }
 
@@ -807,11 +810,28 @@
     if (ridingNow && Date.now() > ridingNow.until) ridingNow = null;
     return ridingNow ? ridingNow.it : null;
   }
+  let waitingAt = null;   // { it, l } the bus you're standing at the stop for
   function updateRiding(list) {
     const now = Date.now();
+    // Best signal: you were at the stop for a bus, it's due or gone, and now you've moved away.
+    const here = riding() ? [] : departuresHere(list);
+    if (here.length) {
+      waitingAt = { it: here[0].it, l: here[0].l };
+    } else if (waitingAt && state.from) {
+      const stop = { lat: waitingAt.l.from.lat, lon: waitingAt.l.from.lon };
+      const dep = +new Date(waitingAt.l.from.scheduledDeparture || waitingAt.l.startTime);
+      if (distM(state.from, stop) > 150 && now >= dep - 60e3) {
+        if (now < +new Date(waitingAt.it.endTime) + 10 * 60e3 && (!ridingNow || itKey(ridingNow.it) !== itKey(waitingAt.it))) {
+          ridingNow = { it: waitingAt.it, until: +new Date(waitingAt.it.endTime) + shiftOf(waitingAt.it) + 10 * 60e3, startedFrom: stop };
+          syncPush();
+        }
+        waitingAt = null;
+      }
+    }
+    // Fallback when we never saw you at the stop: the countdown moved past a journey, so assume you took it.
     const next = list.length ? nextJourney(list) : null;
     const already = ridingNow && itKey(ridingNow.it) === (lastNext && itKey(lastNext));
-    if (lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
+    if (!waitingAt && !ridingNow && lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
       ridingNow = { it: lastNext, until: +new Date(lastNext.endTime) + shiftOf(lastNext) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
       syncPush();
     }
@@ -850,6 +870,8 @@
 
   function checkLeave() {
     if (!alertPrefs.on || !HOME || !state.from || atHome()) return;
+    // Already at a stop or on a bus: no "time to leave" for other journeys.
+    if (riding() || waitingAt || departuresHere(visible()).length) return;
     const now = Date.now();
     for (const it of watchedJourneys()) {
       const info = leaveInfo(it);
@@ -988,17 +1010,18 @@
     const btn = $('alertToggle');
     btn.classList.toggle('on', alertPrefs.on);
     btn.setAttribute('aria-pressed', String(alertPrefs.on));
-    btn.textContent = alertPrefs.on ? '🔔 Alerts on' : '🔕 Alerts off';
+    btn.textContent = alertPrefs.on ? 'Alerts on' : 'Alerts off';
     $('alertMin').value = String(alertPrefs.min);
     $('alertMin').disabled = !alertPrefs.on;
     const perm = 'Notification' in window ? Notification.permission : 'unsupported';
     $('pushTest').hidden = !(alertPrefs.on && push.active);
-    $('alertHint').textContent = !alertPrefs.on ? 'Get told when it\'s time to leave, and when your bus or train is late, early or cancelled.'
-      : push.active ? '🔒 Bus alerts reach your lock screen, even with the app closed. Train alerts need the app open.'
-      : push.error ? `Alerts show here while the app is open. (Lock-screen alerts: ${push.error})`
-      : perm === 'granted' ? 'Alerts appear here and as phone notifications.'
-      : perm === 'denied' ? 'Notifications are blocked, so alerts show here while the app is open.'
-      : 'Alerts show here while the app is open. On iPhone, add the app to your home screen for notifications.';
+    // Short, one line: the top of the screen is for the countdown.
+    $('alertHint').textContent = !alertPrefs.on ? 'Time to leave, delays and your stop.'
+      : push.active ? 'Also on your lock screen.'
+      : push.error ? `In the app only (lock screen: ${push.error}).`
+      : perm === 'granted' ? 'In the app and as notifications.'
+      : perm === 'denied' ? 'In the app only: notifications are blocked.'
+      : 'In the app only. Add it to your home screen for notifications.';
   }
 
   function setupAlertControls() {
@@ -1094,13 +1117,13 @@
 
   async function sendTestPush() {
     $('pushTest').disabled = true;
-    try { await postJSON(`${proxyBase()}/push/test`, { endpoint: push.sub.endpoint }); status('Test alert sent. Check your lock screen 🔒'); }
+    try { await postJSON(`${proxyBase()}/push/test`, { endpoint: push.sub.endpoint }); status('Test alert sent. Check your lock screen.'); }
     catch (e) { status(`Could not send a test alert: ${e.message}`, true); }
     finally { $('pushTest').disabled = false; }
   }
 
   function promptForHome() {
-    setHero("Where's home?", '🏡', 'Set it once below. It stays on this phone.');
+    setHero("Where's home?", '?', 'Set it once below. It stays on this phone.');
     $('homeBy').innerHTML = '';
     $('journeys').innerHTML = '<li class="empty"><div class="big">🗺️</div><b>Tell me where home is</b><br>Tap “I\'m at home now” when you\'re there, or search for your address.</li>';
     status('');
@@ -1113,7 +1136,7 @@
     $('refreshBtn').addEventListener('click', () => { state.from?.source === 'gps' ? startFromGps() : refresh(true); });
     $('changeFrom').addEventListener('click', () => { const f = $('fromForm'); !f.hidden && state.editing === 'from' ? (f.hidden = true) : openFromForm('from'); });
     $('changeHome').addEventListener('click', () => { const f = $('fromForm'); !f.hidden && state.editing === 'home' ? (f.hidden = true) : openFromForm('home'); });
-    if (HOME) { $('homeName').textContent = `🏡 ${HOME.name}`; $('changeHome').textContent = 'change'; }
+    if (HOME) { $('homeName').textContent = HOME.name; $('changeHome').textContent = 'change'; }
     $('fromInput').addEventListener('input', onSuggestInput);
     $('fromForm').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -1127,7 +1150,7 @@
           $('fromForm').hidden = true;
           state.from = p; $('fromName').textContent = 'home';
           saveHome({ lat: p.lat, lon: p.lon, name: 'Home' });
-          status('Home saved on this phone 🏡');
+          status('Home saved on this phone.');
         } catch (e) { status(e.message, true); }
         return;
       }
@@ -1151,7 +1174,7 @@
     // ?home=lat,lon sets home (handy for a Shortcut); it's saved on this device only.
     const hq = new URLSearchParams(location.search).get('home');
     const hm = hq && hq.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
-    if (hm) { HOME = { lat: +hm[1], lon: +hm[2], name: 'Home' }; try { localStorage.setItem(HOME_KEY, JSON.stringify(HOME)); } catch { /* ignore */ } $('homeName').textContent = '🏡 Home'; $('changeHome').textContent = 'change'; }
+    if (hm) { HOME = { lat: +hm[1], lon: +hm[2], name: 'Home' }; try { localStorage.setItem(HOME_KEY, JSON.stringify(HOME)); } catch { /* ignore */ } $('homeName').textContent = 'Home'; $('changeHome').textContent = 'change'; }
 
     // ?from=lat,lon lets an iOS Shortcut pass in the current location directly.
     const q = new URLSearchParams(location.search).get('from');

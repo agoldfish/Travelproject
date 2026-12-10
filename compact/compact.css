@@ -1,0 +1,60 @@
+/* Compact variant: loaded after ../style.css and only overrides it. */
+
+/* Slim header: flat band, small ring, refresh on the right. */
+.compact .sky {
+  padding: calc(env(safe-area-inset-top) + 8px) 14px 10px;
+  border-radius: 0 0 18px 18px;
+}
+.compact .hero-row { margin-top: 0; gap: 12px; }
+.compact .hero { width: 72px; height: 72px; }
+.compact .hero-big { padding-top: 23px; font-size: 24px; }
+.compact .hero-big small { font-size: 11px; }
+.compact .hero-big.clock { font-size: 18px; }
+.compact .hero-sub { font-size: 14px; margin: 1px 0 4px; }
+.compact .hero-row .icon-btn { align-self: flex-start; flex-shrink: 0; }
+
+/* Cards: tighter, and only the selected journey shows its legs. */
+.compact .journeys { gap: 8px; }
+.compact .card { padding: 10px 12px; border-radius: 16px; }
+.compact .leave { font-size: 19px; }
+.compact .arrive .t { font-size: 18px; }
+.compact .ribbon { height: 22px; margin: 7px 0 2px; }
+.compact .card:not(.selected) .legs { display: none; }
+.compact .card.selected .legs { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); gap: 6px; }
+
+/* Colour key under the list. */
+.key {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px;
+  margin: 14px 0 0; font-size: 12px; font-weight: 700; color: var(--muted);
+}
+.key > span { display: inline-flex; align-items: center; gap: 5px; }
+.key .k { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.key .k.walk { background: repeating-linear-gradient(90deg, var(--walk) 0 4px, transparent 4px 6px); }
+.key .k.bus { background: var(--bus); }
+.key .k.train { background: var(--train); }
+
+/* Options menu at the bottom of the scroll. */
+.options {
+  margin-top: 22px; background: var(--card); border-radius: 16px; box-shadow: var(--shadow); overflow: visible;
+}
+.options summary {
+  list-style: none; display: flex; align-items: center; gap: 10px;
+  min-height: 48px; padding: 0 16px; font-weight: 800; font-size: 16px; cursor: pointer;
+}
+.options summary::-webkit-details-marker { display: none; }
+.options summary::after {
+  content: ""; margin-left: auto; width: 8px; height: 8px;
+  border-right: 2.5px solid var(--muted); border-bottom: 2.5px solid var(--muted);
+  transform: rotate(45deg); transition: transform .2s;
+}
+.options[open] summary::after { transform: rotate(-135deg); }
+.opt-body { padding: 0 16px 12px; }
+.opt-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  min-height: 44px; padding: 6px 0; border-top: 1px solid var(--line); margin: 0;
+}
+.compact .from-bar + .from-bar { margin-top: 0; }
+.compact .from-form { margin: 0 0 8px; }
+.compact .opt-row .tabs { margin: 0; }
+.compact .alert-bar { margin-top: 0; }
+.opt-foot { display: block; font-size: 12px; color: var(--muted); line-height: 1.7; padding-top: 10px; }

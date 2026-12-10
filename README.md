@@ -38,6 +38,13 @@ open journey planner that uses UK bus open data and National Rail timetables. A 
    or search for your address. Home is saved only on that phone and isn't in the code.
    iOS keeps the home-screen app's data separate from Safari, so set it inside the installed app.
 
+## Compact version
+
+A slimmer layout lives at `https://agoldfish.github.io/Travelproject/compact/`. It has no map, a smaller countdown,
+and the details only for the journey you tap. From/To, the Best/Bus/Train filter, alerts and credits are in an
+**Options** menu at the bottom of the page. It uses the same code and the same saved home as the main app, so you
+can add either one (or both) to your home screen.
+
 ## "Hey Siri, get me home" Shortcut
 
 Shortcuts can send your location straight to the app, so it won't ask for location permission:

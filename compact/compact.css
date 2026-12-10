@@ -58,3 +58,79 @@
 .compact .opt-row .tabs { margin: 0; }
 .compact .alert-bar { margin-top: 0; }
 .opt-foot { display: block; font-size: 12px; color: var(--muted); line-height: 1.7; padding-top: 10px; }
+
+/* ===== Plain palette (Dec 2026) =====
+   Flat, high-contrast and glanceable: no gradients, tints, blur, shadows or motion.
+   Few colours, each with one job:
+     ink/paper  text and surfaces
+     bus blue   bus legs        train amber  train legs
+     red        late, cancelled, leave now   green  on time, live
+   Mode colours replace operator route colours so the same thing always looks the same.
+   Status is never colour alone: the text always says "late", "on time" or "timetable". */
+.compact {
+  --bg: #f7f7f5; --card: #ffffff; --ink: #111214; --muted: #55575e; --line: #dcdcd8;
+  --bus: #0b5fc4; --train: #a85300; --walk: #8a8c93;
+  --live: #1b7f3b; --late: #c42b1c; --sched: #9a9ca3;
+  --accent: var(--ink); --accent-2: var(--late);
+  --shadow: none;
+}
+@media (prefers-color-scheme: dark) {
+  .compact {
+    --bg: #111214; --card: #1c1d20; --ink: #f4f4f2; --muted: #a9abb2; --line: #34363b;
+    --bus: #4d94ff; --train: #f0a046; --walk: #7d8088;
+    --live: #4cc46f; --late: #ff6b5e; --sched: #6c6e75;
+  }
+}
+
+.compact, .compact button, .compact input, .compact select {
+  font-family: -apple-system, system-ui, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+}
+.compact .leave, .compact .arrive .t, .compact .hero-big { font-family: inherit; letter-spacing: -.3px; }
+.compact *, .compact *::before, .compact *::after { animation: none !important; text-shadow: none !important; }
+
+/* Header: flat surface, ink text, thin rule underneath. */
+.compact .sky, .compact .sky.night, .compact .sky.dawn, .compact .sky.day, .compact .sky.dusk {
+  background: var(--card); color: var(--ink); border-radius: 0; border-bottom: 1px solid var(--line);
+}
+.compact .sky::before, .compact .celestial, .compact .cloud { display: none !important; }
+.compact .icon-btn { background: transparent; color: var(--ink); border: 1.5px solid var(--line); backdrop-filter: none; }
+.compact .ring-bg, .compact .hero.at-stop .ring-bg { fill: none; stroke: var(--line); }
+.compact .ring-fg { stroke: var(--ink); }
+.compact .hero.at-stop .ring-fg { stroke: var(--live); }
+.compact .hero.urgent .ring-fg, .compact .hero.at-stop.urgent .ring-fg { stroke: var(--late); }
+.compact .hero-big { font-weight: 700; }
+.compact .hero-label { opacity: 1; color: var(--muted); letter-spacing: .5px; }
+.compact .home-by:not(:empty) { background: none; padding: 0; border-radius: 0; color: var(--muted); }
+
+/* Cards: hairline border instead of shadow; selected = thicker ink border. */
+.compact main { background: var(--bg); }
+.compact .card { box-shadow: none; border: 1.5px solid var(--line); transition: none; }
+.compact .card.selected { border: 2.5px solid var(--ink); }
+.compact .leave { font-weight: 700; }
+.compact .arrive .t { font-weight: 700; }
+
+/* One colour per mode, everywhere. */
+.compact .seg[data-mode="bus"], .compact .badge[data-mode="bus"] { background: var(--bus) !important; color: #fff !important; }
+.compact .seg[data-mode="train"], .compact .badge[data-mode="train"] { background: var(--train) !important; color: #fff !important; }
+@media (prefers-color-scheme: dark) {
+  .compact .seg[data-mode], .compact .badge[data-mode] { color: #111214 !important; }
+}
+.compact .seg { border-radius: 4px; }
+.compact .leg .badge { border-radius: 5px; }
+.compact .progress-dot { background: var(--ink); box-shadow: none; }
+
+/* Status colours: red for bad, green for good, grey for timetable. */
+.compact .late, .compact .cancel, .compact .live-line.gone, .compact .status.err { color: var(--late); }
+.compact .ontime { color: var(--live); }
+.compact .dot.live { background: var(--live); box-shadow: none; }
+
+/* Alerts and controls: flat. */
+.compact .alert { box-shadow: none; border: 1.5px solid var(--line); border-left: 6px solid var(--late); }
+.compact .alert.a-recovered, .compact .alert.a-leave { border-left-color: var(--live); }
+.compact .alert.a-early { border-left-color: var(--bus); }
+.compact .options { box-shadow: none; border: 1.5px solid var(--line); }
+.compact .link-btn { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.compact .pill { background: var(--ink); color: var(--card); }
+.compact .pill.ghost { background: var(--card); color: var(--ink); }
+.compact .alert-toggle.on, .compact .bell.on { background: var(--ink); border-color: var(--ink); color: var(--card); }
+.compact .suggestions { box-shadow: none; border: 1.5px solid var(--line); }

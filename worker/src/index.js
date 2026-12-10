@@ -25,8 +25,9 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-12-02c'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-10a'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
+const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
 const SUBS_KEY = 'subs';
 const MAX_SUBS = 10;
@@ -131,14 +132,25 @@ async function vehiclesRoute(url, env, ctx, cors) {
   const hit = await cache.match(cacheKey);
   if (hit) return withHeaders(hit, cors);
 
+  // A second, longer-lived copy of the last good answer, served (marked stale) if BODS fails.
+  const backupKey = new Request(`${cacheKey.url}&backup=1`);
   let vehicles;
   try {
     vehicles = await fetchVehicles(env.BODS_API_KEY, line, box, { cacheTtl: CACHE_SECONDS });
   } catch (e) {
+    const backup = await cache.match(backupKey);
+    if (backup) {
+      const old = await backup.json();
+      return json({ ...old, stale: true }, 200, { ...cors, 'Cache-Control': 'no-store' });
+    }
     return json({ error: e.status ? `BODS replied ${e.status}` : 'could not reach BODS' }, 502, cors);
   }
-  const res = json({ vehicles, fetchedAt: new Date().toISOString() }, 200, { 'Cache-Control': `public, max-age=${CACHE_SECONDS}` });
-  ctx.waitUntil(cache.put(cacheKey, res.clone()));
+  const body = { vehicles, fetchedAt: new Date().toISOString() };
+  const res = json(body, 200, { 'Cache-Control': `public, max-age=${CACHE_SECONDS}` });
+  ctx.waitUntil(Promise.all([
+    cache.put(cacheKey, res.clone()),
+    cache.put(backupKey, json(body, 200, { 'Cache-Control': `public, max-age=${BACKUP_SECONDS}` })),
+  ]));
   return withHeaders(res, cors);
 }
 

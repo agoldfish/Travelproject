@@ -33,6 +33,8 @@ var require_live = __commonJS({
       const ON_ROUTE_M = 120;
       const STOP_SNAP_M = 40;
       const MATCH_WINDOW_S = 150;
+      const FRESH_S = 180;
+      const HOLD_S = 600;
       function decodePolyline(str2, precision = 6) {
         const f = 10 ** precision, out = [];
         let i = 0, lat = 0, lon = 0;
@@ -280,7 +282,8 @@ var require_live = __commonJS({
       }
       function liveStatus(profile, boardIdx, v, now = Date.now()) {
         const seen = ms(v.recordedAt) || now;
-        const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec: Math.max(0, Math.round((now - seen) / 1e3)), vehicleRef: v.vehicleRef, guess: v.matchedBy === "guess" };
+        const ageSec = Math.max(0, Math.round((now - seen) / 1e3));
+        const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec, stale: ageSec > FRESH_S, vehicleRef: v.vehicleRef, guess: v.matchedBy === "guess" };
         const where = locateOnRoute(profile, v.lat, v.lon, seen);
         const board = profile.stops[boardIdx];
         if (!where) return { ...base, state: "unknown" };
@@ -300,6 +303,13 @@ var require_live = __commonJS({
           eta: etaMs,
           waiting
         };
+      }
+      function keepLast(last, profile, boardIdx, now = Date.now()) {
+        if (!last) return null;
+        const seen = ms(last.recordedAt);
+        if (!Number.isFinite(seen) || now - seen > HOLD_S * 1e3) return null;
+        const st = liveStatus(profile, boardIdx, last, now);
+        return st.state === "unknown" ? null : { ...st, held: true };
       }
       function searchBox(profile, boardIdx, maxSpan = 0.5, pad = 0.01) {
         const board = profile.stops[boardIdx];
@@ -385,7 +395,7 @@ var require_live = __commonJS({
         return { due: false, why: null, arrive };
       }
       const LEAVE_QUIET_MS = 8 * 6e4;
-      const api = { alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+      const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
       if (typeof module !== "undefined" && module.exports) module.exports = api;
       else root.HomeLive = api;
     })(typeof self !== "undefined" ? self : exports);
@@ -397,22 +407,34 @@ var import_live = __toESM(require_live(), 1);
 
 // worker/src/siri.js
 var BODS = "https://data.bus-data.dft.gov.uk/api/v1/datafeed/";
-var MAX_AGE_MIN = 30;
-async function fetchVehicles(apiKey, line, box, { cacheTtl } = {}) {
+var MAX_AGE_MIN = 10;
+var TIMEOUT_MS = 8e3;
+async function fetchVehicles(apiKey, line, box, { cacheTtl, now = Date.now() } = {}) {
   const [minLat, maxLat, minLon, maxLon] = box;
-  const res = await fetch(`${BODS}?boundingBox=${minLon},${minLat},${maxLon},${maxLat}&api_key=${encodeURIComponent(apiKey)}`, {
+  const url = `${BODS}?boundingBox=${minLon},${minLat},${maxLon},${maxLat}&api_key=${encodeURIComponent(apiKey)}`;
+  const get = () => fetch(url, {
     headers: { Accept: "text/xml, */*" },
     // BODS answers 406 to application/xml
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    // BODS sometimes hangs; don't hold the request open
     ...cacheTtl ? { cf: { cacheTtl } } : {}
   });
+  let res;
+  try {
+    res = await get();
+    if (res.status >= 500 || res.status === 429) throw Object.assign(new Error(`BODS replied ${res.status}`), { status: res.status });
+  } catch {
+    await new Promise((r) => setTimeout(r, 400));
+    res = await get();
+  }
   if (!res.ok) {
     const e = new Error(`BODS replied ${res.status}`);
     e.status = res.status;
     throw e;
   }
   const want = String(line).toLowerCase();
-  const oldest = Date.now() - MAX_AGE_MIN * 6e4;
-  return parseSiriVm(await res.text()).filter((v) => v.line.toLowerCase() === want && !(Date.parse(v.recordedAt) < oldest));
+  const oldest = now - MAX_AGE_MIN * 6e4;
+  return parseSiriVm(await res.text()).filter((v) => (v.line.toLowerCase() === want || String(v.lineRef || "").toLowerCase() === want) && !(Date.parse(v.recordedAt) < oldest));
 }
 function parseSiriVm(xml) {
   const out = [];
@@ -566,8 +588,9 @@ async function checkVapid({ publicKey, privateKey, subject }) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-02c";
+var WORKER_VERSION = "2026-12-10a";
 var CACHE_SECONDS = 10;
+var BACKUP_SECONDS = 300;
 var MAX_SPAN_DEG = 0.6;
 var SUBS_KEY = "subs";
 var MAX_SUBS = 10;
@@ -660,14 +683,24 @@ async function vehiclesRoute(url, env, ctx, cors) {
   const cache = caches.default;
   const hit = await cache.match(cacheKey);
   if (hit) return withHeaders(hit, cors);
+  const backupKey = new Request(`${cacheKey.url}&backup=1`);
   let vehicles;
   try {
     vehicles = await fetchVehicles(env.BODS_API_KEY, line, box, { cacheTtl: CACHE_SECONDS });
   } catch (e) {
+    const backup = await cache.match(backupKey);
+    if (backup) {
+      const old = await backup.json();
+      return json({ ...old, stale: true }, 200, { ...cors, "Cache-Control": "no-store" });
+    }
     return json({ error: e.status ? `BODS replied ${e.status}` : "could not reach BODS" }, 502, cors);
   }
-  const res = json({ vehicles, fetchedAt: (/* @__PURE__ */ new Date()).toISOString() }, 200, { "Cache-Control": `public, max-age=${CACHE_SECONDS}` });
-  ctx.waitUntil(cache.put(cacheKey, res.clone()));
+  const body = { vehicles, fetchedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  const res = json(body, 200, { "Cache-Control": `public, max-age=${CACHE_SECONDS}` });
+  ctx.waitUntil(Promise.all([
+    cache.put(cacheKey, res.clone()),
+    cache.put(backupKey, json(body, 200, { "Cache-Control": `public, max-age=${BACKUP_SECONDS}` }))
+  ]));
   return withHeaders(res, cors);
 }
 function parseBbox(s) {

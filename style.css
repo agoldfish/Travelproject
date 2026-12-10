@@ -251,6 +251,7 @@ main { max-width: 640px; margin: 0 auto; padding: 10px 16px calc(env(safe-area-i
   vertical-align: 1px; background: var(--live); animation: ping 1.6s infinite;
 }
 .live-line.coming { color: var(--ink); }
+.live-line.stale::before { background: var(--sched); animation: none; }
 .live-line.gone { color: var(--accent); }
 .live-bus {
   position: relative; width: 44px; height: 44px; border-radius: 50%; background: #fff; display: grid; place-items: center;

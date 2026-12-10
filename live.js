@@ -11,6 +11,8 @@
   const ON_ROUTE_M = 120;     // a bus this close to the route line counts as on it
   const STOP_SNAP_M = 40;     // a stop this close to the route snaps to its first pass
   const MATCH_WINDOW_S = 150; // origin departure times must agree within this
+  const FRESH_S = 180;        // a GPS report younger than this counts as live
+  const HOLD_S = 600;         // keep showing the last fix this long when a poll misses the bus
 
   function decodePolyline(str, precision = 6) {
     const f = 10 ** precision, out = [];
@@ -299,7 +301,8 @@
    */
   function liveStatus(profile, boardIdx, v, now = Date.now()) {
     const seen = ms(v.recordedAt) || now;
-    const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec: Math.max(0, Math.round((now - seen) / 1000)), vehicleRef: v.vehicleRef, guess: v.matchedBy === 'guess' };
+    const ageSec = Math.max(0, Math.round((now - seen) / 1000));
+    const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec, stale: ageSec > FRESH_S, vehicleRef: v.vehicleRef, guess: v.matchedBy === 'guess' };
     const where = locateOnRoute(profile, v.lat, v.lon, seen);
     const board = profile.stops[boardIdx];
     if (!where) return { ...base, state: 'unknown' };
@@ -324,6 +327,21 @@
       eta: etaMs,
       waiting,
     };
+  }
+
+  /**
+   * BODS feeds drop a bus for a poll or two, and the proxy can fail now and then. When a poll doesn't
+   * find the bus, keep its last fix (recomputed for now) while that report is under HOLD_S old,
+   * flagged held: true, instead of flipping to "no signal". After that, the caller falls back to the timetable.
+   *   last: the vehicle from the last good match (with recordedAt), or null
+   * Returns a liveStatus result, or null if there's nothing recent enough to keep.
+   */
+  function keepLast(last, profile, boardIdx, now = Date.now()) {
+    if (!last) return null;
+    const seen = ms(last.recordedAt);
+    if (!Number.isFinite(seen) || now - seen > HOLD_S * 1000) return null;
+    const st = liveStatus(profile, boardIdx, last, now);
+    return st.state === 'unknown' ? null : { ...st, held: true };
   }
 
   /** Box the bus must be in if it hasn't reached your stop yet: [minLat, maxLat, minLon, maxLon]. */
@@ -437,7 +455,7 @@
   /** After a leave reminder, wait this long before an automatic one for a different journey. */
   const LEAVE_QUIET_MS = 8 * 60e3;
 
-  const api = { alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+  const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomeLive = api;
 })(typeof self !== 'undefined' ? self : this);

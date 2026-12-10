@@ -228,3 +228,20 @@ test('get-off reminder: alighting stop found, slim route reaches it, timing rule
   assert.equal(m.title, 'Get off soon: Bristol Parkway Stn');
   assert.equal(m.body, '2 stops to go on the m1 bus · due 17:42.');
 });
+
+test('an old GPS report is flagged stale', () => {
+  const now = st[BOARD - 5].sched;
+  assert.equal(L.liveStatus(profile, BOARD, vehicleAt(BOARD - 5, now - 60e3), now).stale, false);
+  assert.equal(L.liveStatus(profile, BOARD, vehicleAt(BOARD - 5, now - 4 * MIN), now).stale, true);
+});
+
+test('keepLast holds the last fix through a short feed gap, then lets go', () => {
+  const seen = st[BOARD - 5].sched;
+  const v = vehicleAt(BOARD - 5, seen);
+  const held = L.keepLast(v, profile, BOARD, seen + 2 * MIN);
+  assert.equal(held.state, 'coming');
+  assert.equal(held.held, true);
+  assert.equal(held.ageSec, 120);
+  assert.equal(L.keepLast(v, profile, BOARD, seen + 11 * MIN), null);
+  assert.equal(L.keepLast(null, profile, BOARD, seen), null);
+});

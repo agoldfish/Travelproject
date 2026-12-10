@@ -13,7 +13,7 @@ const ctx = { waitUntil: (p) => p };
 
 let calls = [];
 globalThis.caches = { default: { store: new Map(), async match(r) { return this.store.get(r.url)?.clone(); }, async put(r, res) { this.store.set(r.url, res); } } };
-// Pretend the sample was recorded just now, so the 30-minute age filter keeps it.
+// Pretend the sample was recorded just now, so the 10-minute age filter keeps it.
 const fresh = xml.replace(/2026-11-26T18:29:(\d\d)\+00:00/g, (_, s) => new Date(Date.now() - (60 - +s) * 1000).toISOString());
 globalThis.fetch = async (url) => { calls.push(String(url)); return new Response(fresh, { status: 200 }); };
 
@@ -64,13 +64,54 @@ test('refuses other websites, bad routes and oversized boxes', async () => {
   assert.equal((await get('/vehicles?line=Y1&bbox=40,40.1,-3,-2.9')).status, 400);
 });
 
-test('drops reports older than 30 minutes', async () => {
+test('drops reports older than 10 minutes', async () => {
   caches.default.store.clear();
   const saved = globalThis.fetch;
   globalThis.fetch = async () => new Response(xml, { status: 200 }); // sample times are long past
   const body = await (await get(`/vehicles?line=Y1&bbox=${BBOX}`)).json();
   globalThis.fetch = saved;
   assert.equal(body.vehicles.length, 0);
+});
+
+test('drops a bus last heard from 12 minutes ago, keeps one from 5 minutes ago', async () => {
+  caches.default.store.clear();
+  const saved = globalThis.fetch;
+  const at = (min) => xml.replace(/2026-11-26T18:29:(\d\d)\+00:00/g, new Date(Date.now() - min * 60e3).toISOString());
+  globalThis.fetch = async () => new Response(at(12), { status: 200 });
+  assert.equal((await (await get(`/vehicles?line=Y1&bbox=${BBOX}`)).json()).vehicles.length, 0);
+  caches.default.store.clear();
+  globalThis.fetch = async () => new Response(at(5), { status: 200 });
+  assert.equal((await (await get(`/vehicles?line=Y1&bbox=${BBOX}`)).json()).vehicles.length, 1);
+  globalThis.fetch = saved;
+});
+
+test('retries once when BODS has a hiccup', async () => {
+  caches.default.store.clear();
+  const saved = globalThis.fetch;
+  let n = 0;
+  globalThis.fetch = async () => (++n === 1 ? new Response('busy', { status: 503 }) : new Response(fresh, { status: 200 }));
+  const r = await get(`/vehicles?line=Y1&bbox=${BBOX}`);
+  globalThis.fetch = saved;
+  assert.equal(n, 2);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).vehicles.length, 1);
+});
+
+test('serves the last good answer, marked stale, when BODS is down', async () => {
+  caches.default.store.clear();
+  const saved = globalThis.fetch;
+  await get(`/vehicles?line=Y1&bbox=${BBOX}`); // a good answer goes into the backup copy
+  for (const k of [...caches.default.store.keys()]) if (!k.includes('backup=1')) caches.default.store.delete(k); // short cache expires
+  globalThis.fetch = async () => new Response('down', { status: 502 });
+  const r = await get(`/vehicles?line=Y1&bbox=${BBOX}`);
+  const body = await r.json();
+  assert.equal(r.status, 200);
+  assert.equal(body.stale, true);
+  assert.equal(body.vehicles.length, 1);
+  // With no backup either, the app gets a clear error.
+  caches.default.store.clear();
+  assert.equal((await get(`/vehicles?line=Y1&bbox=${BBOX}`)).status, 502);
+  globalThis.fetch = saved;
 });
 
 test('never leaks the key in responses', async () => {

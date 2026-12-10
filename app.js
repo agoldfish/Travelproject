@@ -344,7 +344,7 @@
       const w = Math.max(4, (l.duration / total) * 100);
       const m = modeInfo(l.mode);
       if (!isTransit(l.mode)) return `<div class="seg walk" style="flex:${w}" title="${m.label} ${fmtDur(l.duration)}"></div>`;
-      return `<div class="seg" style="flex:${w};background:${legColor(l)};color:${legText(l)}" title="${esc(legName(l))}">${w > 10 ? esc(legName(l)) : ''}</div>`;
+      return `<div class="seg" data-mode="${isRail(l.mode) ? 'train' : 'bus'}" style="flex:${w};background:${legColor(l)};color:${legText(l)}" title="${esc(legName(l))}">${w > 10 ? esc(legName(l)) : ''}</div>`;
     }).join('');
 
     const legs = it.legs.filter((l) => isTransit(l.mode) || l.duration > 180).map((l) => {
@@ -363,7 +363,7 @@
       const track = l.from.track ? ` · plat ${esc(l.from.track)}` : '';
       const liveLine = proxyUrl && isBusLeg(l) ? `<span class="live-line" data-key="${esc(liveKey(l))}">looking for this bus…</span>` : '';
       return `<li class="leg">
-        <span class="badge" style="background:${legColor(l)};color:${legText(l)}">${esc(legName(l))}</span>
+        <span class="badge" data-mode="${isRail(l.mode) ? 'train' : 'bus'}" style="background:${legColor(l)};color:${legText(l)}">${esc(legName(l))}</span>
         <span class="what"><b>${esc(l.from.name)}</b>${track}<small>→ ${esc(l.headsign || l.to.name)} · off at ${esc(l.to.name)}</small>${liveLine}</span>
         <span class="when ${l.cancelled ? 'cancel' : ''}">${fmtTime(dep)}${tag}</span>
       </li>`;

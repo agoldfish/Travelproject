@@ -1,23 +1,37 @@
 /** BODS (Bus Open Data Service) live bus positions: fetching and SIRI-VM parsing. */
 
 const BODS = 'https://data.bus-data.dft.gov.uk/api/v1/datafeed/';
-export const MAX_AGE_MIN = 30; // ignore reports older than this (BODS keeps some for hours)
+// Ignore reports older than this. BODS keeps some for hours; a live sample on 10 Dec 2026 found 13% of
+// Bristol reports were over 5 min old (up to 27 min), from buses that had stopped reporting.
+export const MAX_AGE_MIN = 10;
+const TIMEOUT_MS = 8000;
 
 /**
  * Buses on one route inside a box. box = [minLat, maxLat, minLon, maxLon].
  * Throws on network/HTTP errors.
  */
-export async function fetchVehicles(apiKey, line, box, { cacheTtl } = {}) {
+export async function fetchVehicles(apiKey, line, box, { cacheTtl, now = Date.now() } = {}) {
   const [minLat, maxLat, minLon, maxLon] = box;
   // BODS wants minLon,minLat,maxLon,maxLat (longitude first).
-  const res = await fetch(`${BODS}?boundingBox=${minLon},${minLat},${maxLon},${maxLat}&api_key=${encodeURIComponent(apiKey)}`, {
+  const url = `${BODS}?boundingBox=${minLon},${minLat},${maxLon},${maxLat}&api_key=${encodeURIComponent(apiKey)}`;
+  const get = () => fetch(url, {
     headers: { Accept: 'text/xml, */*' }, // BODS answers 406 to application/xml
+    signal: AbortSignal.timeout(TIMEOUT_MS), // BODS sometimes hangs; don't hold the request open
     ...(cacheTtl ? { cf: { cacheTtl } } : {}),
   });
+  let res;
+  try {
+    res = await get();
+    if (res.status >= 500 || res.status === 429) throw Object.assign(new Error(`BODS replied ${res.status}`), { status: res.status });
+  } catch {
+    // One quick retry: most BODS hiccups (timeouts, 502/503) clear within a second or two.
+    await new Promise((r) => setTimeout(r, 400));
+    res = await get();
+  }
   if (!res.ok) { const e = new Error(`BODS replied ${res.status}`); e.status = res.status; throw e; }
   const want = String(line).toLowerCase();
-  const oldest = Date.now() - MAX_AGE_MIN * 60e3;
-  return parseSiriVm(await res.text()).filter((v) => v.line.toLowerCase() === want && !(Date.parse(v.recordedAt) < oldest));
+  const oldest = now - MAX_AGE_MIN * 60e3;
+  return parseSiriVm(await res.text()).filter((v) => (v.line.toLowerCase() === want || String(v.lineRef || '').toLowerCase() === want) && !(Date.parse(v.recordedAt) < oldest));
 }
 
 /** Extracts the useful bits of every <VehicleActivity> in a SIRI-VM document. */

@@ -25,7 +25,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
-- `tests/`: run `npm install` once, then `npm test`. There are 35 Node tests, with the real Y1 trip as a
+- `tests/`: run `npm install` once, then `npm test`. There are 40 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)
@@ -36,7 +36,8 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - BODS:
   - `boundingBox` order is **minLon,minLat,maxLon,maxLat**.
   - It answers 406 to `Accept: application/xml`.
-  - It returns some stale reports; ignore anything over 30 min old.
+  - It returns some stale reports (13% over 5 min old in a Dec 2026 sample); the Worker drops anything over
+    10 min old, and the app marks fixes over 3 min as stale and holds the last fix through gaps (`keepLast`).
   - Match buses by route number plus `OriginAimedDepartureTime`; when missing, `DatedVehicleJourneyRef` as HHMM.
 
 ## Testing tips

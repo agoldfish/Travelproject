@@ -97,7 +97,9 @@
 
   const decodePolyline = HomeLive.decodePolyline;
 
-  async function getJSON(url, signal) {
+  async function getJSON(url, signal, timeoutMs = 0) {
+    // A request that hangs (weak signal, phone waking up) would otherwise stall live updates forever.
+    if (timeoutMs && AbortSignal.timeout) signal = signal && AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : signal || AbortSignal.timeout(timeoutMs);
     const r = await fetch(url, { signal });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
@@ -632,10 +634,11 @@
 
   const profiles = new Map(); // tripId → Promise<profile>
   const lastDelay = new Map(); // leg key → last live delay in ms (used once you're on board)
+  const lastFix = new Map();   // leg key → last matched BODS vehicle (kept through short feed gaps)
   function getProfile(leg) {
     const tripId = leg.tripId;
     if (!profiles.has(tripId)) {
-      const p = getJSON(`${API}/trip?tripId=${encodeURIComponent(tripId)}`).then((t) => HomeLive.buildProfile(t.legs.find((l) => l.mode !== 'WALK'), leg));
+      const p = getJSON(`${API}/trip?tripId=${encodeURIComponent(tripId)}`, undefined, 15000).then((t) => HomeLive.buildProfile(t.legs.find((l) => l.mode !== 'WALK'), leg));
       p.catch(() => profiles.delete(tripId));
       profiles.set(tripId, p);
     }
@@ -681,15 +684,26 @@
         let vehicles = null;
         try {
           const bbox = r.box.map((x) => x.toFixed(4)).join(',');
-          vehicles = (await getJSON(`${proxyUrl.replace(/\/$/, '')}/vehicles?line=${encodeURIComponent(r.line)}&bbox=${bbox}`)).vehicles;
+          vehicles = (await getJSON(`${proxyUrl.replace(/\/$/, '')}/vehicles?line=${encodeURIComponent(r.line)}&bbox=${bbox}`, undefined, 10000)).vehicles;
         } catch { /* leave as no signal */ }
         for (const j of r.js) {
           const key = liveKey(j.l);
           const start = j.profile.stops[0].sched;
-          if (!vehicles) { state.live.set(key, { state: 'error' }); continue; }
-          const v = HomeLive.matchVehicle(vehicles, j.l, j.profile);
-          if (!v) { state.live.set(key, { state: Date.now() < start ? 'notyet' : 'nosignal' }); continue; }
-          const st = HomeLive.liveStatus(j.profile, j.boardIdx, v);
+          const sched = j.profile.stops[j.boardIdx].sched;
+          let v = vehicles && HomeLive.matchVehicle(vehicles, j.l, j.profile);
+          if (v) lastFix.set(key, v);
+          let st = v ? HomeLive.liveStatus(j.profile, j.boardIdx, v) : null;
+          if (!st || st.state === 'unknown') {
+            // Feed gap or proxy hiccup: keep the last fix for a few minutes rather than flicker.
+            const held = HomeLive.keepLast(lastFix.get(key), j.profile, j.boardIdx);
+            const prev = state.live.get(key);
+            if (held) st = held;
+            else if (prev?.state === 'gone') continue; // once gone, stay gone
+            else if (!st) {
+              state.live.set(key, { state: !vehicles ? 'error' : Date.now() < start ? 'notyet' : 'nosignal', sched });
+              continue;
+            }
+          }
           if (st.state === 'coming') st.shift = Math.max(0, st.eta - j.profile.stops[j.boardIdx].sched - 60e3); // keep a minute in hand
           if (st.state === 'coming' && !st.guess) lastDelay.set(key, st.delayMin * 60e3);
           state.live.set(key, st);
@@ -705,21 +719,23 @@
 
   function liveText(ls, plain = false) {
     const b = (t) => (plain ? t : `<b>${t}</b>`);
+    // Without a live fix, say plainly that the time shown is the timetable's.
+    const sch = (x) => (Number.isFinite(x.sched) ? `Scheduled ${fmtTime(new Date(x.sched))} · ` : 'Scheduled · ');
     switch (ls?.state) {
       case 'coming': {
         const late = ls.delayMin > 0 ? `<span class="late">${ls.delayMin} min late</span>` : ls.delayMin < 0 ? `<span class="ontime">${-ls.delayMin} min early</span>` : '<span class="ontime">on time</span>';
         const away = ls.waiting ? 'waiting to start' : ls.stopsAway === 0 ? 'at your stop now!' : ls.stopsAway === 1 ? '1 stop away' : `${ls.stopsAway} stops away`;
-        const age = ls.ageSec > 120 ? ` · seen ${Math.round(ls.ageSec / 60)} min ago` : '';
-        // On the card a green dot (CSS) says "live"; only a best-match guess is spelled out.
-        const lead = plain ? (ls.guess ? 'Live (best match) · ' : 'Live · ') : ls.guess ? 'best match · ' : '';
+        const age = ls.stale ? ` · last seen ${Math.round(ls.ageSec / 60)} min ago` : '';
+        // On the card a green dot (CSS) says "live"; a best-match guess or an old fix is spelled out.
+        const lead = plain ? (ls.guess ? 'Live (best match) · ' : ls.stale ? 'Last live fix · ' : 'Live · ') : ls.guess ? 'best match · ' : '';
         const txt = `${lead}${b(away)} · ${late} · due ${fmtTime(new Date(ls.eta))}${age}`;
         return plain ? txt.replace(/<[^>]+>/g, '') : txt;
       }
       case 'gone': return 'This bus has already left your stop';
-      case 'notyet': return 'Not on the road yet. Tracking starts when it sets off';
-      case 'nosignal': return 'No live signal from this bus';
+      case 'notyet': return `${sch(ls)}Not on the road yet. Tracking starts when it sets off`;
+      case 'nosignal': return `${sch(ls)}no live signal from this bus`;
       case 'unknown': return 'Bus is off its usual route (diversion?)';
-      case 'error': return 'Live tracking unavailable right now';
+      case 'error': return `${sch(ls)}live tracking unavailable right now`;
       default: return 'looking for this bus…';
     }
   }
@@ -728,11 +744,11 @@
     document.querySelectorAll('.card').forEach((card) => {
       const ls = state.live.get(card.dataset.bus);
       const chip = card.querySelector('.js-chip');
-      if (ls?.state === 'coming' && chip && chip.title !== 'disrupted') { chip.innerHTML = '<span class="dot live"></span>'; chip.title = 'live times'; }
+      if (ls?.state === 'coming' && !ls.stale && chip && chip.title !== 'disrupted') { chip.innerHTML = '<span class="dot live"></span>'; chip.title = 'live times'; }
     });
     document.querySelectorAll('.live-line').forEach((el) => {
       const ls = state.live.get(el.dataset.key);
-      el.className = `live-line ${ls?.state || ''}`;
+      el.className = `live-line ${ls?.state || ''}${ls?.stale ? ' stale' : ''}`;
       const tag = el.closest('.leg')?.querySelector('.when small');
       if (tag && ls?.state === 'coming' && !tag.classList.contains('cancel-tag')) {
         tag.className = ls.delayMin > 0 ? 'late' : 'ontime';

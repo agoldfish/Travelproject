@@ -1,6 +1,7 @@
 // Caches the app shell so it opens instantly; journey data always comes from the network.
-const CACHE = 'hometime-v15';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'live.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png'];
+const CACHE = 'hometime-v16';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'live.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png',
+  'compact/', 'compact/index.html', 'compact/compact.css', 'compact/compact.js', 'compact/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

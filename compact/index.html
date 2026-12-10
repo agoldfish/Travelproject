@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Home Time · Compact</title>
+  <meta name="description" content="Live bus and train times from wherever you are to home. Compact layout.">
+  <meta name="theme-color" content="#2b2d6e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Home Time">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="../icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../icons/icon-180.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@500;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="compact.css">
+</head>
+<body class="compact">
+  <!-- Same element ids as the main app, so ../app.js drives this page unchanged. No Leaflet: the map is skipped. -->
+  <header id="sky" class="sky">
+    <div class="sky-inner">
+      <div class="hero-row">
+        <div class="hero" id="hero">
+          <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-bg" cx="60" cy="60" r="52"/>
+            <circle class="ring-fg" id="ringFg" cx="60" cy="60" r="52"/>
+          </svg>
+          <div class="hero-big" id="heroBig">…</div>
+        </div>
+        <div class="hero-info">
+          <div class="hero-label" id="heroLabel">Finding you…</div>
+          <div class="hero-sub" id="heroSub">&nbsp;</div>
+          <div class="home-by" id="homeBy"></div>
+        </div>
+        <button id="refreshBtn" class="icon-btn" aria-label="Refresh">⟳</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div id="alerts" class="alerts" aria-live="assertive"></div>
+    <div id="status" class="status" role="status"></div>
+    <ol id="journeys" class="journeys"></ol>
+
+    <p class="key">
+      <span><i class="k walk"></i>Walk</span>
+      <span><i class="k bus"></i>Bus</span>
+      <span><i class="k train"></i>Train</span>
+      <span><span class="dot live"></span> live</span>
+      <span><span class="dot sched"></span> timetable</span>
+    </p>
+
+    <details id="options" class="options">
+      <summary>
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--card)"/><circle cx="15" cy="12" r="2" fill="var(--card)"/><circle cx="7" cy="18" r="2" fill="var(--card)"/></svg>
+        Options
+      </summary>
+      <div class="opt-body">
+        <section class="opt-row from-bar">
+          <span class="from-label">From</span>
+          <span id="fromName" class="from-name">your location</span>
+          <button id="changeFrom" class="link-btn">change</button>
+        </section>
+        <section class="opt-row from-bar">
+          <span class="from-label">To</span>
+          <span id="homeName" class="from-name">not set</span>
+          <button id="changeHome" class="link-btn">set home</button>
+        </section>
+        <form id="fromForm" class="from-form" hidden>
+          <input id="fromInput" type="search" placeholder="Type a place, stop or postcode" autocomplete="off">
+          <button type="submit" class="pill">Go</button>
+          <button type="button" id="useGps" class="pill ghost">Use GPS</button>
+          <ul id="suggestions" class="suggestions"></ul>
+        </form>
+
+        <div class="opt-row">
+          <span class="from-label">Show</span>
+          <nav class="tabs" role="tablist">
+            <button class="tab active" data-filter="all" role="tab">Best</button>
+            <button class="tab" data-filter="bus" role="tab">Bus</button>
+            <button class="tab" data-filter="train" role="tab">Train</button>
+          </nav>
+        </div>
+
+        <section class="opt-row alert-bar">
+          <button id="alertToggle" class="alert-toggle" aria-pressed="false">Alerts off</button>
+          <label class="alert-min">delays of
+            <select id="alertMin">
+              <option value="1">1+ min</option>
+              <option value="2">2+ min</option>
+              <option value="3">3+ min</option>
+              <option value="5">5+ min</option>
+              <option value="10">10+ min</option>
+            </select>
+          </label>
+          <button id="pushTest" class="link-btn" hidden>Send a test alert</button>
+          <small id="alertHint" class="alert-hint"></small>
+        </section>
+
+        <p class="opt-row opt-foot">
+          Updates every minute · <span id="updated"></span><br>
+          Data: <a href="https://transitous.org" target="_blank" rel="noopener">Transitous</a>,
+          © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> ·
+          <a href="../">Full version</a>
+        </p>
+      </div>
+    </details>
+  </main>
+
+  <script src="../live.js"></script>
+  <script src="../app.js"></script>
+  <script src="compact.js"></script>
+</body>
+</html>

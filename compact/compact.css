@@ -11,7 +11,8 @@
 .compact .hero-big small { font-size: 11px; }
 .compact .hero-big.clock { font-size: 18px; }
 .compact .hero-sub { font-size: 14px; margin: 1px 0 4px; }
-.compact .hero-row .icon-btn { align-self: flex-start; flex-shrink: 0; }
+.compact .hero-actions { align-self: flex-start; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.compact .view-switch { margin: 0; background: transparent; color: var(--ink); border: 1.5px solid var(--line); font-size: 12px; padding: 4px 10px; }
 
 /* Cards: tighter, and only the selected journey shows its legs. */
 .compact .journeys { gap: 8px; }

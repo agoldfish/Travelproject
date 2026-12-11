@@ -98,6 +98,10 @@ h1 {
   width: 34px; height: 34px; border-radius: 50%; border: 0; color: #fff; font-size: 19px; line-height: 1;
   background: rgba(255, 255, 255, .22); backdrop-filter: blur(6px);
 }
+.view-switch {
+  margin-left: auto; margin-right: 8px; padding: 6px 12px; border-radius: 99px; font-weight: 800; font-size: 13px;
+  color: #23233f; text-decoration: none; background: #fff; white-space: nowrap; position: relative; z-index: 3;
+}
 .icon-btn.spin { animation: spin .8s linear infinite; }
 
 /* Countdown: ring on the left, details beside it */

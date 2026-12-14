@@ -25,7 +25,7 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-12-10a'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-14a'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
@@ -305,7 +305,7 @@ export async function runAlerts(env, now = Date.now()) {
       const sure = v && v.matchedBy !== 'guess'; // only trust a bus we're sure is yours
       const st = sure ? HomeLive.liveStatus(j.profile, j.boardIdx, v, now) : null;
 
-      // "Time to leave" reminder (walk to the stop), shifted later if your bus is live and late.
+      // "Time to leave" reminder (walk to the stop), shifted later or earlier if your bus is live and late or early.
       const quiet = !j.leg.belled && now - (j.sub.lastLeave || 0) < HomeLive.LEAVE_QUIET_MS; // one reminder at a time
       if (j.leg.leaveAt && !j.sub.mem[`${j.leg.key}#leave`] && !quiet) {
         const eta = st && st.state === 'coming' ? st.eta : undefined;

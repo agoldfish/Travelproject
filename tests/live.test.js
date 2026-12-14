@@ -191,8 +191,12 @@ test('leave reminder: fires at the leave time, shifts for a late bus, never stal
   assert.equal(late.at, leaveAt + 4 * MIN);
   assert.equal(late.due, false);
   assert.equal(L.leaveReminder({ leaveAt, boardSched, eta: boardSched + 5 * MIN }, leaveAt + 4 * MIN).due, true);
-  // An early bus doesn't make you leave earlier than planned (the plan already has you there on time).
-  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta: boardSched - 2 * MIN }, leaveAt).at, leaveAt);
+  // An early bus brings the reminder forward, plus a minute in hand, so you don't miss it.
+  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta: boardSched - 2 * MIN }, leaveAt).at, leaveAt - 3 * MIN);
+  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta: boardSched - 2 * MIN }, leaveAt - 3 * MIN).due, true);
+  // Less than a minute either way: no change.
+  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta: boardSched - 30e3 }, leaveAt).at, leaveAt);
+  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta: boardSched + 50e3 }, leaveAt).at, leaveAt);
   // Wording
   const m = L.alertMessage('leave', 3, { name: 'm1 bus', at: '17:08', stop: 'Cabot Circus', walkMin: 8 });
   assert.equal(m.title, 'Time to leave for the 17:08 m1 bus');

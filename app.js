@@ -246,7 +246,12 @@
     } catch (e) {
       if (e.name === 'AbortError') return;
       status(navigator.onLine ? `Couldn't reach the journey planner (${e.message}). Retrying soon…` : 'You are offline', true);
-      if (!state.all.length) $('journeys').innerHTML = '';
+      if (!state.all.length) {
+        $('journeys').innerHTML = '';
+        // Don't leave the ring saying "Finding you…": we found you, the planner is what failed.
+        setHero('No connection', '–', navigator.onLine ? 'Journey planner not answering' : 'You are offline');
+        $('homeBy').innerHTML = '';
+      }
     } finally {
       if (!signal.aborted) { state.loading = false; $('refreshBtn').classList.remove('spin'); }
     }
@@ -403,7 +408,7 @@
   function tickView() {
     const list = visible();
     document.querySelectorAll('.card').forEach((el) => {
-      const s = +el.dataset.start + liveShift(el.dataset.bus), e = +el.dataset.end + liveShift(el.dataset.bus);
+      const s = +el.dataset.start + liveShift(el.dataset.bus), e = +el.dataset.end + homeShift(el.dataset.bus);
       el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : leaveText(new Date(s));
       const homeBy = el.querySelector('.js-home');
       if (homeBy) homeBy.textContent = fmtTime(new Date(e));
@@ -417,11 +422,11 @@
     if (showAtStop(list)) return;
     const next = nextJourney(list);
     const sh = shiftOf(next);
-    const start = new Date(+new Date(next.startTime) + sh), end = new Date(+new Date(next.endTime) + sh);
+    const start = new Date(+new Date(next.startTime) + sh), end = new Date(+new Date(next.endTime) + Math.max(0, sh));
     const m = minsUntil(start);
     const firstT = next.legs.find((l) => isTransit(l.mode));
     const ls = firstT && isBusLeg(firstT) ? state.live.get(liveKey(firstT)) : null;
-    const liveTxt = ls?.state === 'coming' ? (ls.delayMin > 0 ? ` · ${ls.delayMin} min late` : ' · on time') : '';
+    const liveTxt = ls?.state === 'coming' ? (ls.delayMin > 0 ? ` · ${ls.delayMin} min late` : ls.delayMin < 0 ? ` · ${-ls.delayMin} min early` : ' · on time') : '';
     const catchTxt = firstT ? `for the ${legName(firstT)} ${modeInfo(firstT.mode).label.toLowerCase()}${liveTxt}` : 'walk home';
 
     if (m <= 0.5) {
@@ -626,11 +631,13 @@
   const isBusLeg = (l) => (l.mode === 'BUS' || l.mode === 'COACH') && !!l.tripId && !!l.routeShortName;
   const liveKey = (l) => `${l.tripId}|${l.from.stopId}`;
   const firstBus = (it) => { const t = it.legs.find((l) => isTransit(l.mode)); return t && isBusLeg(t) ? t : null; };
-  /** How much later than planned you can leave because your first bus is running late. */
+  /** How much later (or, if negative, earlier) than planned to leave, because your first bus is running late or early. */
   function liveShift(key) {
     const ls = key && state.live.get(key);
-    return ls && ls.state === 'coming' && ls.shift > 0 ? ls.shift : 0;
+    return ls && ls.state === 'coming' && ls.shift ? ls.shift : 0;
   }
+  /** Shift for the time you get home: a late bus makes you later, but an early one doesn't make you earlier. */
+  const homeShift = (key) => Math.max(0, liveShift(key));
 
   const profiles = new Map(); // tripId → Promise<profile>
   const lastDelay = new Map(); // leg key → last live delay in ms (used once you're on board)
@@ -704,7 +711,7 @@
               continue;
             }
           }
-          if (st.state === 'coming') st.shift = Math.max(0, st.eta - j.profile.stops[j.boardIdx].sched - 60e3); // keep a minute in hand
+          if (st.state === 'coming') st.shift = HomeLive.leaveShift(st.eta, j.profile.stops[j.boardIdx].sched); // later if late, earlier if early, a minute in hand
           if (st.state === 'coming' && !st.guess) lastDelay.set(key, st.delayMin * 60e3);
           state.live.set(key, st);
         }
@@ -752,7 +759,7 @@
       const tag = el.closest('.leg')?.querySelector('.when small');
       if (tag && ls?.state === 'coming' && !tag.classList.contains('cancel-tag')) {
         tag.className = ls.delayMin > 0 ? 'late' : 'ontime';
-        tag.textContent = ls.delayMin > 0 ? `+${ls.delayMin} min` : 'on time';
+        tag.textContent = ls.delayMin > 0 ? `+${ls.delayMin} min` : ls.delayMin < 0 ? `${-ls.delayMin} min early` : 'on time';
       }
       el.innerHTML = liveText(ls);
     });
@@ -838,7 +845,7 @@
       const dep = +new Date(waitingAt.l.from.scheduledDeparture || waitingAt.l.startTime);
       if (distM(state.from, stop) > 150 && now >= dep - 60e3) {
         if (now < +new Date(waitingAt.it.endTime) + 10 * 60e3 && (!ridingNow || itKey(ridingNow.it) !== itKey(waitingAt.it))) {
-          ridingNow = { it: waitingAt.it, until: +new Date(waitingAt.it.endTime) + shiftOf(waitingAt.it) + 10 * 60e3, startedFrom: stop };
+          ridingNow = { it: waitingAt.it, until: +new Date(waitingAt.it.endTime) + Math.max(0, shiftOf(waitingAt.it)) + 10 * 60e3, startedFrom: stop };
           syncPush();
         }
         waitingAt = null;
@@ -848,7 +855,7 @@
     const next = list.length ? nextJourney(list) : null;
     const already = ridingNow && itKey(ridingNow.it) === (lastNext && itKey(lastNext));
     if (!waitingAt && !ridingNow && lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
-      ridingNow = { it: lastNext, until: +new Date(lastNext.endTime) + shiftOf(lastNext) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
+      ridingNow = { it: lastNext, until: +new Date(lastNext.endTime) + Math.max(0, shiftOf(lastNext)) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
       syncPush();
     }
     lastNext = next && minsUntil(new Date(next.startTime)) > -0.5 ? next : lastNext;

@@ -420,13 +420,25 @@
    *   leaveAt:    planned time to start walking (ms)
    *   boardSched: timetabled departure from your stop (ms)
    *   eta:        live estimate of the bus reaching your stop (ms), if known
-   * A late bus gives you extra time, minus a minute's safety margin (same as the app's countdown).
+   * A late bus gives you extra time, minus a minute's safety margin; an early bus brings it forward,
+   * plus a minute's margin (see leaveShift, also used by the app's countdown).
    * Returns { at, due }: `at` is when to leave; `due` is true when the reminder should fire now
    * (from 30 s before `at` until 3 min after; later than that it would be stale).
    */
+  /**
+   * How far to move the time you leave, given the live estimate of your bus reaching the stop (ms).
+   * Late by more than a minute: leave later, keeping a minute in hand. Early by a minute or more: leave
+   * that much earlier, plus a minute in hand, so you don't miss it. Otherwise no change.
+   */
+  function leaveShift(eta, boardSched) {
+    if (!Number.isFinite(eta) || !Number.isFinite(boardSched)) return 0;
+    const d = eta - boardSched;
+    return d > 60e3 || d <= -60e3 ? d - 60e3 : 0;
+  }
+
   function leaveReminder({ leaveAt, boardSched, eta }, now = Date.now()) {
     if (!Number.isFinite(leaveAt) || !Number.isFinite(boardSched)) return { at: NaN, due: false };
-    const shift = Number.isFinite(eta) ? Math.max(0, eta - boardSched - 60e3) : 0;
+    const shift = leaveShift(eta, boardSched);
     const at = leaveAt + shift;
     const due = now >= at - 30e3 && now <= at + 3 * 60e3 && now < boardSched + shift;
     return { at, due };
@@ -455,7 +467,7 @@
   /** After a leave reminder, wait this long before an automatic one for a different journey. */
   const LEAVE_QUIET_MS = 8 * 60e3;
 
-  const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+  const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomeLive = api;
 })(typeof self !== 'undefined' ? self : this);

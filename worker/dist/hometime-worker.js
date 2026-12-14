@@ -376,9 +376,14 @@ var require_live = __commonJS({
             return null;
         }
       }
+      function leaveShift(eta, boardSched) {
+        if (!Number.isFinite(eta) || !Number.isFinite(boardSched)) return 0;
+        const d = eta - boardSched;
+        return d > 6e4 || d <= -6e4 ? d - 6e4 : 0;
+      }
       function leaveReminder({ leaveAt, boardSched, eta }, now = Date.now()) {
         if (!Number.isFinite(leaveAt) || !Number.isFinite(boardSched)) return { at: NaN, due: false };
-        const shift = Number.isFinite(eta) ? Math.max(0, eta - boardSched - 6e4) : 0;
+        const shift = leaveShift(eta, boardSched);
         const at = leaveAt + shift;
         const due = now >= at - 3e4 && now <= at + 3 * 6e4 && now < boardSched + shift;
         return { at, due };
@@ -395,7 +400,7 @@ var require_live = __commonJS({
         return { due: false, why: null, arrive };
       }
       const LEAVE_QUIET_MS = 8 * 6e4;
-      const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+      const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
       if (typeof module !== "undefined" && module.exports) module.exports = api;
       else root.HomeLive = api;
     })(typeof self !== "undefined" ? self : exports);
@@ -588,7 +593,7 @@ async function checkVapid({ publicKey, privateKey, subject }) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-10a";
+var WORKER_VERSION = "2026-12-14a";
 var CACHE_SECONDS = 10;
 var BACKUP_SECONDS = 300;
 var MAX_SPAN_DEG = 0.6;

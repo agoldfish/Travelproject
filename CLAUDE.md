@@ -41,10 +41,12 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   - Match buses by route number plus `OriginAimedDepartureTime`; when missing, `DatedVehicleJourneyRef` as HHMM.
   - **Direction matters.** Both ends of a route often start a bus at the same minute. BODS `DirectionRef`
     outbound/inbound = planner `directionId` 0/1; `wrongWay` refuses a mismatch unless the destinations agree.
-    Before that (22 Dec 2026 replay), 81 of 498 matches followed a bus going the other way ("Bus has gone").
+    Before that (50 min replay, 22 Dec 2026), 321 of 2,253 matches followed a bus going the other way.
   - The planner's timetable can differ from the one being run (Christmas week: route 8 planned 17:18/17:30/17:42,
     ran 17:23/17:36/17:49). `matchedBy: 'near'` then uses the closest same-way run within 7 min as a best match;
     like `'guess'`, it never sets off alerts.
+  - Arrival error in that replay (up to 20 min ahead): 1.7 min on average for exact matches, 2.5 for best matches.
+    Letting a delay fade with distance helped half the buses and not the other half, so it isn't used.
 
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,

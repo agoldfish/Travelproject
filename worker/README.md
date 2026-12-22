@@ -45,6 +45,14 @@ every-minute timer. Every merge to `main` updates the Worker.
    | `VAPID_PUBLIC_KEY` | Text | from step 2 |
    | `VAPID_SUBJECT` | Text | `mailto:` followed by an email address push services can contact about this server |
 
+   For live train times and platforms, also add (optional):
+
+   | Name | Type | Value |
+   | --- | --- | --- |
+   | `RAIL_API_KEY` | Secret | the *Consumer key* from your **Live Departure Board** subscription on <https://raildata.org.uk> |
+
+   `/health` then shows `"liveTrains":"ok"`, or says what's wrong. Its answer can be up to 5 minutes old.
+
    `ALLOWED_ORIGINS`, the storage and the timer come from `wrangler.toml`, so you don't add them by hand.
 3. Check it: open `https://<your-worker>.workers.dev/health`. You should see `"missing":[]`. Anything listed
    there still needs adding. Values are never shown.
@@ -66,7 +74,7 @@ and the phone will remember it.
    **Send a test alert** to check.
 
 The app always watches your next journey. Tap 🔔 on other journeys to watch them too (up to 6 buses).
-Train alerts still need the app open, because only buses have live positions on the server.
+Trains are watched too once `RAIL_API_KEY` is set. Without it, train alerts need the app open.
 
 ## How it works
 - **Live tracking:** the journey planner (Transitous) gives the trip's route shape and timetable. The

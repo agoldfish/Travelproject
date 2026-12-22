@@ -431,7 +431,7 @@
       return { alert: null, memory: prev };
     }
     if (d <= -min) return was === 'early' ? { alert: null, memory: prev } : { alert: 'early', memory: { type: 'early', delay: d } };
-    if ((was === 'late' || was === 'early') && Math.abs(d) <= Math.max(0, min - 2)) return { alert: 'recovered', memory: { type: 'ontime', delay: d } };
+    if ((was === 'late' || was === 'early') && Math.abs(d) <= Math.min(1, Math.max(0, min - 2))) return { alert: 'recovered', memory: { type: 'ontime', delay: d } };
     return { alert: null, memory: prev };
   }
 
@@ -450,6 +450,7 @@
       case 'recovered': return { icon: '✅', title: `${t} is back on time`, body: `Due at ${info.stop} at ${info.due || info.at}.` };
       case 'gone': return { icon: '😬', title: `${t} has already left ${info.stop}`, body: `It left early.${alt}` };
       case 'cancelled': return { icon: '❌', title: `${t} is cancelled`, body: `It was due from ${info.stop}.${alt}` };
+      case 'platform': return { icon: '🔀', title: `${t} now leaves from platform ${info.platform}`, body: `It was platform ${info.was} at ${info.stop}.` };
       case 'alight': {
         const left = info.stopsAway === 0 ? 'Next stop!' : info.stopsAway === 1 ? '1 stop to go' : info.stopsAway ? `${info.stopsAway} stops to go` : 'Nearly there';
         return { icon: '🛎️', title: `Get off soon: ${info.stop}`, body: `${left} on the ${info.name}${info.due ? ` · due ${info.due}` : ''}.` };
@@ -513,12 +514,52 @@
     return { due: false, why: null, arrive };
   }
 
+  /* ---------------- trains ---------------- */
+
+  /** The planner's station code (TIPLOC, sometimes with a platform) from a stop id like "gb-national-rail_9100BRSTLTM4". */
+  function stationCode(stopId) {
+    const m = /(?:^|_)910[0G]([A-Z0-9]{2,12})$/.exec(String(stopId || ''));
+    return m ? m[1] : null;
+  }
+  const clock = (s) => { const m = /^(\d\d):(\d\d)$/.exec(s || ''); return m ? +m[1] * 60 + +m[2] : null; };
+  /** Minutes between two "HH:MM" times, the short way round midnight. */
+  const clockDiff = (from, to) => ((to - from + 720 + 1440) % 1440) - 720;
+  /** Minutes late from a board's scheduled and expected times; null if it doesn't say ("Delayed"). */
+  function boardDelay(sched, expected) {
+    if (/^on time$/i.test(expected || '')) return 0;
+    const s = clock(sched), e = clock(expected);
+    return s == null || e == null ? null : clockDiff(s, e);
+  }
+
+  /**
+   * Your train's live status from a station's departures (the Worker's /trains), or null if it isn't listed.
+   * leg: { sched, arrive } timetabled departure and arrival (ms).
+   * Returns { state: 'train', sched, delayMin, arrDelayMin, eta, delayed, cancelled, reason, platform }. `delayed` means
+   * National Rail says it's late but not by how much.
+   */
+  function trainStatus(trains, { sched, arrive }) {
+    const dep = ukMinutes(sched), arr = ukMinutes(arrive);
+    const same = (trains || []).filter((x) => clock(x.std) === dep);
+    // Two trains can leave at the same minute: take the one that gets to your station nearest the planned time.
+    const off = (x) => { const s = clock(x.sta); return s == null ? 1440 : Math.abs(clockDiff(arr, s)); };
+    const t = same.sort((a, b) => off(a) - off(b))[0];
+    if (!t) return null;
+    const delayMin = t.cancelled ? null : boardDelay(t.std, t.etd);
+    return {
+      state: 'train', sched, delayMin, arrDelayMin: t.cancelled ? null : boardDelay(t.sta, t.eta) ?? delayMin,
+      eta: sched + (delayMin || 0) * 60e3, delayed: !t.cancelled && /^delayed$/i.test(t.etd || ''),
+      cancelled: !!t.cancelled, reason: t.reason || null, platform: t.platform || null,
+    };
+  }
+
   /**
    * How a journey turns out given live delays: when you get home, and whether a late bus misses its connection.
    *   legs:    the plan's legs
-   *   delayOf: (leg) => live delay in ms, or null when there's no live information for that leg
-   * Returns { end, missed }: `missed` is null, or { from, leg, arrive } where `from` is the leg that runs too
-   * late, `leg` is the one you'd miss and `arrive` is when you get off `from`. `end` then isn't reachable.
+   *   delayOf: (leg) => live delay in ms, { dep, arr } when it differs by stop, { cancelled: true }, or null when
+   *            there's no live information for that leg
+   * Returns { end, missed }: `missed` is null, or { from, leg, arrive, cancelled } where `leg` is the one you can't
+   * catch (too late for it, or it's cancelled), `from` is the leg before it (null if it's the first) and `arrive` is
+   * when you get off `from`. `end` then isn't reachable.
    */
   function journeyOutlook(legs, delayOf) {
     const riding = (l) => l.mode !== 'WALK' && l.mode !== 'BIKE' && l.mode !== 'CAR';
@@ -526,11 +567,14 @@
     for (const l of legs) {
       if (!riding(l)) { walk += (l.duration || 0) * 1000; continue; }
       const live = delayOf(l);
-      const late = Number.isFinite(live) ? Math.max(0, live) : null;
+      const end = ms(legs[legs.length - 1].endTime);
+      if (live?.cancelled) return { end, missed: { from: prev, leg: l, arrive: prev ? arrive : ms(legs[0].startTime), cancelled: true } };
+      const at = (d) => (Number.isFinite(d) ? Math.max(0, d) : null);
+      const late = at(live?.dep ?? live), lateOff = at(live?.arr ?? live?.dep ?? live);
       const departs = late == null ? ms(l.startTime) : (ms(l.from.scheduledDeparture) || ms(l.startTime)) + late;
-      if (prev && arrive + walk > departs) return { end: ms(legs[legs.length - 1].endTime), missed: { from: prev, leg: l, arrive } };
+      if (prev && arrive + walk > departs) return { end, missed: { from: prev, leg: l, arrive, cancelled: false } };
       planned = ms(l.endTime);
-      arrive = late == null ? planned : (ms(l.to.scheduledArrival) || planned) + late;
+      arrive = lateOff == null ? planned : (ms(l.to.scheduledArrival) || planned) + lateOff;
       prev = l; walk = 0;
     }
     const end = ms(legs[legs.length - 1].endTime);
@@ -540,7 +584,7 @@
   /** After a leave reminder, wait this long before an automatic one for a different journey. */
   const LEAVE_QUIET_MS = 8 * 60e3;
 
-  const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, journeyOutlook, directionFit, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+  const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, journeyOutlook, directionFit, stationCode, trainStatus, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomeLive = api;
 })(typeof self !== 'undefined' ? self : this);

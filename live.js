@@ -11,6 +11,7 @@
   const ON_ROUTE_M = 120;     // a bus this close to the route line counts as on it
   const STOP_SNAP_M = 40;     // a stop this close to the route snaps to its first pass
   const MATCH_WINDOW_S = 150; // origin departure times must agree within this
+  const NEAR_RUN_S = 420;     // timetables disagree: accept a same-way bus starting this close to yours, as a best match
   const FRESH_S = 180;        // a GPS report younger than this counts as live
   const HOLD_S = 600;         // keep showing the last fix this long when a poll misses the bus
 
@@ -162,7 +163,14 @@
     let b = find(planLeg.tripTo, a + 1);
     if (b < 0) b = st.length - 1;
     if (a === 0 && b === st.length - 1) return profile;
-    return { ...profile, stops: st.slice(a, b + 1), startSched: st[a].sched };
+    // Drop the other runs' stretches of route too (a chained day can be 150 km). Distances keep their old
+    // origin; a little is kept either side for buses parked just off the end.
+    const lo = st[a].dist - 300, hi = st[b].dist + 300;
+    let i0 = 0, i1 = profile.cum.length - 1;
+    while (i0 < i1 - 1 && profile.cum[i0 + 1] <= lo) i0++;
+    while (i1 > i0 + 1 && profile.cum[i1 - 1] >= hi) i1--;
+    const cut = (arr) => arr.slice(i0, i1 + 1);
+    return { ...profile, pts: cut(profile.pts), xy: cut(profile.xy), cum: cut(profile.cum), stops: st.slice(a, b + 1), startSched: st[a].sched };
   }
 
   /** Timetabled time at a distance along the route (interpolated between stops). */
@@ -245,28 +253,53 @@
   }
 
   /** Minutes past midnight, UK time (handles summer time). */
+  const ukClock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Europe/London' }); // slow to create, so made once
   const ukMinutes = (t) => {
-    const parts = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Europe/London' }).formatToParts(new Date(t));
+    const parts = ukClock.formatToParts(new Date(t));
     const get = (k) => +parts.find((x) => x.type === k).value;
     return get('hour') * 60 + get('minute');
   };
 
+  const words = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   /**
-   * Pick the BODS vehicle running this exact journey (same route + same start time).
+   * Is this bus going the other way? Two buses on a route often start at the same minute from opposite
+   * ends, so route + start time isn't enough. BODS says inbound/outbound; the planner's directionId is
+   * 0 for outbound, 1 for inbound. If they disagree but the destinations match, trust the destinations.
+   * Unknown on either side: not ruled out.
+   */
+  const wrongWay = (v, leg) => sameWay(v, leg) === false;
+  /** true: same direction, false: the other way, null: can't tell. */
+  function sameWay(v, leg) {
+    const dir = /^(in|out)bound$/i.exec(String(v.direction || '').trim());
+    const id = String(leg.directionId ?? '');
+    if (!dir || (id !== '0' && id !== '1')) return null;
+    if ((dir[1].toLowerCase() === 'out') === (id === '0')) return true;
+    const want = words(leg.headsign), got = words(v.destination);
+    return !!(want && got && (got.startsWith(want) || want.startsWith(got)));
+  }
+
+  /**
+   * Pick the BODS vehicle running this exact journey (same route, direction and start time).
    * The start time comes from OriginAimedDepartureTime; when an operator leaves that out,
    * a journey reference written as HHMM (e.g. "1340") is used instead. If no vehicle on the
    * route carries any start time, fall back to the bus on your route nearest to where the
    * timetable expects yours, flagged matchedBy: 'guess'.
+   * Sometimes the planner has a different timetable from the one being run (seen in Christmas week: runs a few
+   * minutes apart all evening). Then the bus going your way on your route that started closest to yours, within
+   * NEAR_RUN_S, is used, flagged matchedBy: 'near'. Its position still gives a true arrival time at your stop.
    */
   function matchVehicle(vehicles, leg, profile, now = Date.now()) {
     const line = String(leg.routeShortName || '').toLowerCase();
     const start = profile.startSched ?? profile.stops[0].sched;
     const onLine = (vehicles || []).filter((v) => String(v.line || '').toLowerCase() === line || String(v.lineRef || '').toLowerCase() === line);
-    let best = null;
-    const consider = (v, diff, by) => {
-      if (!(diff <= MATCH_WINDOW_S)) return;
-      if (!best || diff < best.diff || (diff === best.diff && (v.recordedAt || '') > (best.v.recordedAt || ''))) best = { v, diff, by };
+    const found = [], nearRuns = [];
+    const consider = (v, diff, by) => { 
+      if (diff > NEAR_RUN_S) return;
+      const way = sameWay(v, leg);
+      if (diff <= MATCH_WINDOW_S && way !== false) found.push({ v, diff, by });
+      else if (way) nearRuns.push({ v, diff });
     };
+    const startMin = ukMinutes(start);
     let anyTime = false;
     for (const v of onLine) {
       const t = ms(v.originAimedDeparture);
@@ -274,11 +307,28 @@
       const ref = /^([01]\d|2[0-3])([0-5]\d)$/.exec(String(v.journeyRef || ''));
       if (ref) {
         anyTime = true;
-        const d = Math.abs(+ref[1] * 60 + +ref[2] - ukMinutes(start));
+        const d = Math.abs(+ref[1] * 60 + +ref[2] - startMin);
         consider(v, Math.min(d, 1440 - d) * 60, 'ref');
       }
     }
-    if (best) return { ...best.v, matchedBy: best.by };
+    if (found.length) {
+      // Closest start time wins. On a tie (possible when the direction isn't known), take the bus nearest
+      // to where the timetable expects yours, then the newest report.
+      const gap = (f) => (f.gap ??= (() => {
+        const seen = ms(f.v.recordedAt) || now;
+        const w = locateOnRoute(profile, f.v.lat, f.v.lon, seen);
+        return w ? Math.abs(w.d - distAtTime(profile, seen)) : Infinity;
+      })());
+      const newest = (a, b) => (ms(b.v.recordedAt) || 0) - (ms(a.v.recordedAt) || 0);
+      const near = (a, b) => (gap(a) === gap(b) ? 0 : gap(a) - gap(b));
+      const best = found.reduce((a, b) => ((a.diff - b.diff || (a.v.vehicleRef === b.v.vehicleRef ? 0 : near(a, b)) || newest(a, b)) <= 0 ? a : b));
+      return { ...best.v, matchedBy: best.by };
+    }
+    nearRuns.sort((a, b) => a.diff - b.diff);
+    for (const { v } of nearRuns) {
+      const w = locateOnRoute(profile, v.lat, v.lon, ms(v.recordedAt) || now);
+      if (w && w.off <= ON_ROUTE_M) return { ...v, matchedBy: 'near' };
+    }
     if (anyTime || now < start - 2 * 60e3) return null;
 
     // Last resort: no start times at all. Take the bus that is on our route, hasn't passed our stop
@@ -287,6 +337,7 @@
     const lastStop = profile.stops[profile.stops.length - 1].dist;
     let guess = null;
     for (const v of onLine) {
+      if (wrongWay(v, leg)) continue;
       const w = locateOnRoute(profile, v.lat, v.lon, ms(v.recordedAt) || now);
       if (!w || w.d > lastStop + 40) continue;
       const gap = Math.abs(w.d - expected);
@@ -302,7 +353,7 @@
   function liveStatus(profile, boardIdx, v, now = Date.now()) {
     const seen = ms(v.recordedAt) || now;
     const ageSec = Math.max(0, Math.round((now - seen) / 1000));
-    const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec, stale: ageSec > FRESH_S, vehicleRef: v.vehicleRef, guess: v.matchedBy === 'guess' };
+    const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec, stale: ageSec > FRESH_S, vehicleRef: v.vehicleRef, guess: v.matchedBy === 'guess' || v.matchedBy === 'near' };
     const where = locateOnRoute(profile, v.lat, v.lon, seen);
     const board = profile.stops[boardIdx];
     if (!where) return { ...base, state: 'unknown' };
@@ -314,8 +365,8 @@
     // Parked at the start of its route before its start time: it's waiting, not late.
     const waiting = profile.stops[0].sched === profile.startSched && where.d <= profile.stops[0].dist + 30 && seen < profile.stops[0].sched;
     if (waiting) delaySec = 0;
-    // If the report is old the bus has kept moving; we can't see that, so only count delay we know.
-    const etaMs = Math.max(now, board.sched + Math.max(delaySec, -120) * 1000);
+    // Early buses count in full: replaying real ones showed they arrive early, they don't wait for the timetable.
+    const etaMs = Math.max(now, board.sched + delaySec * 1000);
     const stopsAway = profile.stops.slice(0, boardIdx + 1).filter((s) => s.dist > where.d + 15).length;
     return {
       ...base,
@@ -342,6 +393,26 @@
     if (!Number.isFinite(seen) || now - seen > HOLD_S * 1000) return null;
     const st = liveStatus(profile, boardIdx, last, now);
     return st.state === 'unknown' ? null : { ...st, held: true };
+  }
+
+  /**
+   * The little line of stops leading up to yours, with the bus on it: evenly spaced, at most n stops.
+   * Returns { count, pos, near }: pos is 0 (first stop shown, or further back) to 1 (your stop),
+   * near is the last stop the bus passed.
+   */
+  function stopStrip(profile, targetIdx, along, n = 6) {
+    const st = profile.stops;
+    const lo = Math.max(0, targetIdx - (n - 1));
+    const count = targetIdx - lo + 1;
+    let i = 0;
+    while (i < targetIdx && st[i + 1].dist <= along + 15) i++;
+    let pos = 1;
+    if (i < targetIdx) {
+      const gap = st[i + 1].dist - st[i].dist;
+      const f = gap > 0 ? Math.max(0, Math.min(1, (along - st[i].dist) / gap)) : 0;
+      pos = count > 1 ? Math.max(0, (i + f - lo) / (count - 1)) : 1;
+    }
+    return { count, pos, near: st[i].name };
   }
 
   /** Box the bus must be in if it hasn't reached your stop yet: [minLat, maxLat, minLon, maxLon]. */
@@ -467,7 +538,7 @@
   /** After a leave reminder, wait this long before an automatic one for a different journey. */
   const LEAVE_QUIET_MS = 8 * 60e3;
 
-  const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+  const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox, wrongWay, stopStrip };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomeLive = api;
 })(typeof self !== 'undefined' ? self : this);

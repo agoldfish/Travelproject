@@ -25,7 +25,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
-- `tests/`: run `npm install` once, then `npm test`. There are 40 Node tests, with the real Y1 trip as a
+- `tests/`: run `npm install` once, then `npm test`. There are 47 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)
@@ -39,6 +39,12 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   - It returns some stale reports (13% over 5 min old in a Dec 2026 sample); the Worker drops anything over
     10 min old, and the app marks fixes over 3 min as stale and holds the last fix through gaps (`keepLast`).
   - Match buses by route number plus `OriginAimedDepartureTime`; when missing, `DatedVehicleJourneyRef` as HHMM.
+  - **Direction matters.** Both ends of a route often start a bus at the same minute. BODS `DirectionRef`
+    outbound/inbound = planner `directionId` 0/1; `wrongWay` refuses a mismatch unless the destinations agree.
+    Before that (22 Dec 2026 replay), 81 of 498 matches followed a bus going the other way ("Bus has gone").
+  - The planner's timetable can differ from the one being run (Christmas week: route 8 planned 17:18/17:30/17:42,
+    ran 17:23/17:36/17:49). `matchedBy: 'near'` then uses the closest same-way run within 7 min as a best match;
+    like `'guess'`, it never sets off alerts.
 
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,
@@ -47,7 +53,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - A bus waiting at its first stop before its start time is correctly "on time". Choose test times and
   destinations where buses are already mid-route.
 
-## Status (2 Dec 2026)
+## Status (22 Dec 2026)
 - Done and live: journey planner UI, live bus tracking, "at the stop" view, alerts (delays, time to leave,
   get off soon) in the app and as lock-screen Web Push via the Worker, Live Activity bridge for the iOS app,
   compact journey cards.
@@ -70,6 +76,15 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - Verified 29 Nov 2026: a real test alert reached the owner's iPhone (home-screen app, Web Push via the Worker).
   If alerts break, check `/health` first: `pushKeys` must be "ok" (it caught a truncated private key once).
   After changing VAPID keys, the phone must turn Delay alerts off and on to re-subscribe.
+- Full view (22 Dec 2026, owner approved the mockup): bus strip in the header (`stopStrip`), the open journey as
+  timed steps with old times crossed out, others as one-line rows, settings behind "Change". `TIMELINE` in
+  `app.js` is true for the full view only; `/compact/` keeps ribbon cards. `openIndex` keeps the open card on
+  the journey the header is about unless you tapped another.
+- "On the bus" is confirmed (`ridingNow.seen`) by leaving the stop you were seen at once your bus was due, or by
+  moving with the bus's live position for 40 s. Only then does the header say "You're on the …" (`onBus`), and
+  `state.ride` follows the bus to your get-off stop.
+- Home by = plan + the last bus's delay (`legDelays`); a late first bus only counts past the wait at the change.
+- The Worker re-reads storage before saving (`saveChecked`) and retries a push next minute if the service was busy.
 - The native iOS app (Live Activity) is in `agoldfish/iOS-thing` (`home-time-live-activity/`): Phase 1 code is
   written but has never been compiled (no Mac reachable from cloud sessions). PR #2 there is open.
 

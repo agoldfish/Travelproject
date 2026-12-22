@@ -249,3 +249,61 @@ test('keepLast holds the last fix through a short feed gap, then lets go', () =>
   assert.equal(L.keepLast(v, profile, BOARD, seen + 11 * MIN), null);
   assert.equal(L.keepLast(null, profile, BOARD, seen), null);
 });
+
+test('two buses start at the same minute from opposite ends: only the one going your way matches', () => {
+  // Seen live on 22 Dec 2026: the M1 leaves both ends at 18:15, and the app followed the wrong one.
+  const now = st[8].sched;
+  const mine = vehicleAt(8, now, { vehicleRef: 'mine', direction: 'inbound', destination: 'Cribbs Causeway Bus Station  E ' });
+  const other = vehicleAt(8, now + 5e3, { vehicleRef: 'other', direction: 'outbound', destination: 'Hengrove Park' });
+  const way = { ...myLeg, directionId: '1', headsign: 'Cribbs Causeway' };
+  assert.equal(L.matchVehicle([other, mine], way, profile, now).vehicleRef, 'mine');
+  assert.equal(L.matchVehicle([mine, other], way, profile, now).vehicleRef, 'mine');
+  // The wrong-way bus on its own is refused, not used for want of anything better.
+  assert.equal(L.matchVehicle([other], way, profile, now), null);
+  // Directions disagree but the destination is right: trust the destination.
+  assert.equal(L.matchVehicle([{ ...mine, direction: 'outbound' }], way, profile, now).vehicleRef, 'mine');
+  // Direction not known (older saved alerts): the bus nearest its timetable place wins the tie.
+  const far = vehicleAt(30, now + 5e3, { vehicleRef: 'far' });
+  assert.equal(L.matchVehicle([far, vehicleAt(8, now, { vehicleRef: 'near' })], myLeg, profile, now).vehicleRef, 'near');
+});
+
+test('planner and operator on different timetables: nearest same-way run is a flagged best match', () => {
+  const now = st[8].sched;
+  const way = { ...myLeg, directionId: '0', headsign: 'Yate' };
+  const run = (min, extra) => vehicleAt(8, now, { originAimedDeparture: new Date(st[0].sched + min * MIN).toISOString(), direction: 'outbound', ...extra });
+  const m = L.matchVehicle([run(-7, { vehicleRef: 'b' }), run(5, { vehicleRef: 'a' })], way, profile, now);
+  assert.equal(m.vehicleRef, 'a');
+  assert.equal(m.matchedBy, 'near');
+  assert.equal(L.liveStatus(profile, BOARD, m, now).guess, true); // so it never sets off alerts
+  assert.equal(L.matchVehicle([run(9)], way, profile, now), null);                         // too far apart
+  assert.equal(L.matchVehicle([run(5, { direction: 'inbound' })], way, profile, now), null); // wrong way
+  assert.equal(L.matchVehicle([run(5, { direction: null })], way, profile, now), null);      // direction unknown
+  assert.equal(L.matchVehicle([run(5), run(0, { vehicleRef: 'exact' })], way, profile, now).vehicleRef, 'exact');
+});
+
+test('a bus running well early is expected early, not held to 2 minutes', () => {
+  const now = st[BOARD - 4].sched - 5 * MIN;
+  const s = L.liveStatus(profile, BOARD, vehicleAt(BOARD - 4, now), now);
+  assert.equal(s.delayMin, -5);
+  assert.equal(s.eta, st[BOARD].sched - 5 * MIN);
+});
+
+test('trimming a chained day keeps only your run\'s stretch of route', () => {
+  const place = (i, k) => ({ stopId: st[i].stopId, name: st[i].name, [k]: new Date(st[i].sched).toISOString() });
+  const run = L.buildProfile(leg, { tripFrom: place(10, 'scheduledDeparture'), tripTo: place(30, 'scheduledArrival') });
+  assert.equal(run.stops.length, 21);
+  assert.ok(run.pts.length < profile.pts.length);
+  assert.ok(run.pts.length === run.xy.length && run.xy.length === run.cum.length);
+  const now = st[15].sched;
+  const a = L.liveStatus(run, 10, vehicleAt(15, now), now), b = L.liveStatus(profile, BOARD, vehicleAt(15, now), now);
+  assert.deepEqual([a.stopsAway, a.delayMin, a.eta, a.metresAway], [b.stopsAway, b.delayMin, b.eta, b.metresAway]);
+});
+
+test('bus strip: evenly spaced stops with the bus in the right place', () => {
+  assert.deepEqual(L.stopStrip(profile, BOARD, st[BOARD].dist), { count: 6, pos: 1, near: st[BOARD].name });
+  const mid = L.stopStrip(profile, BOARD, (st[BOARD - 3].dist + st[BOARD - 2].dist) / 2);
+  assert.ok(Math.abs(mid.pos - 2.5 / 5) < 0.01);
+  assert.equal(mid.near, st[BOARD - 3].name);
+  assert.equal(L.stopStrip(profile, BOARD, st[BOARD - 12].dist).pos, 0); // further back than the strip shows
+  assert.equal(L.stopStrip(profile, 2, st[0].dist).count, 3);
+});

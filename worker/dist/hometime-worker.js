@@ -33,6 +33,7 @@ var require_live = __commonJS({
       const ON_ROUTE_M = 120;
       const STOP_SNAP_M = 40;
       const MATCH_WINDOW_S = 150;
+      const NEAR_RUN_S = 420;
       const FRESH_S = 180;
       const HOLD_S = 600;
       function decodePolyline(str2, precision = 6) {
@@ -165,7 +166,12 @@ var require_live = __commonJS({
         let b = find(planLeg.tripTo, a + 1);
         if (b < 0) b = st.length - 1;
         if (a === 0 && b === st.length - 1) return profile;
-        return { ...profile, stops: st.slice(a, b + 1), startSched: st[a].sched };
+        const lo = st[a].dist - 300, hi = st[b].dist + 300;
+        let i0 = 0, i1 = profile.cum.length - 1;
+        while (i0 < i1 - 1 && profile.cum[i0 + 1] <= lo) i0++;
+        while (i1 > i0 + 1 && profile.cum[i1 - 1] >= hi) i1--;
+        const cut = (arr) => arr.slice(i0, i1 + 1);
+        return { ...profile, pts: cut(profile.pts), xy: cut(profile.xy), cum: cut(profile.cum), stops: st.slice(a, b + 1), startSched: st[a].sched };
       }
       function schedAt(profile, d) {
         const st = profile.stops;
@@ -238,20 +244,34 @@ var require_live = __commonJS({
         }
         return i;
       }
+      const ukClock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/London" });
       const ukMinutes = (t) => {
-        const parts = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/London" }).formatToParts(new Date(t));
+        const parts = ukClock.formatToParts(new Date(t));
         const get = (k) => +parts.find((x) => x.type === k).value;
         return get("hour") * 60 + get("minute");
       };
+      const words = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      const wrongWay = (v, leg) => sameWay(v, leg) === false;
+      function sameWay(v, leg) {
+        const dir = /^(in|out)bound$/i.exec(String(v.direction || "").trim());
+        const id = String(leg.directionId ?? "");
+        if (!dir || id !== "0" && id !== "1") return null;
+        if (dir[1].toLowerCase() === "out" === (id === "0")) return true;
+        const want = words(leg.headsign), got = words(v.destination);
+        return !!(want && got && (got.startsWith(want) || want.startsWith(got)));
+      }
       function matchVehicle(vehicles, leg, profile, now = Date.now()) {
         const line = String(leg.routeShortName || "").toLowerCase();
         const start = profile.startSched ?? profile.stops[0].sched;
         const onLine = (vehicles || []).filter((v) => String(v.line || "").toLowerCase() === line || String(v.lineRef || "").toLowerCase() === line);
-        let best = null;
+        const found = [], nearRuns = [];
         const consider = (v, diff, by) => {
-          if (!(diff <= MATCH_WINDOW_S)) return;
-          if (!best || diff < best.diff || diff === best.diff && (v.recordedAt || "") > (best.v.recordedAt || "")) best = { v, diff, by };
+          if (diff > NEAR_RUN_S) return;
+          const way = sameWay(v, leg);
+          if (diff <= MATCH_WINDOW_S && way !== false) found.push({ v, diff, by });
+          else if (way) nearRuns.push({ v, diff });
         };
+        const startMin = ukMinutes(start);
         let anyTime = false;
         for (const v of onLine) {
           const t = ms(v.originAimedDeparture);
@@ -263,16 +283,32 @@ var require_live = __commonJS({
           const ref = /^([01]\d|2[0-3])([0-5]\d)$/.exec(String(v.journeyRef || ""));
           if (ref) {
             anyTime = true;
-            const d = Math.abs(+ref[1] * 60 + +ref[2] - ukMinutes(start));
+            const d = Math.abs(+ref[1] * 60 + +ref[2] - startMin);
             consider(v, Math.min(d, 1440 - d) * 60, "ref");
           }
         }
-        if (best) return { ...best.v, matchedBy: best.by };
+        if (found.length) {
+          const gap = (f) => f.gap ??= (() => {
+            const seen = ms(f.v.recordedAt) || now;
+            const w = locateOnRoute(profile, f.v.lat, f.v.lon, seen);
+            return w ? Math.abs(w.d - distAtTime(profile, seen)) : Infinity;
+          })();
+          const newest = (a, b) => (ms(b.v.recordedAt) || 0) - (ms(a.v.recordedAt) || 0);
+          const near = (a, b) => gap(a) === gap(b) ? 0 : gap(a) - gap(b);
+          const best = found.reduce((a, b) => (a.diff - b.diff || (a.v.vehicleRef === b.v.vehicleRef ? 0 : near(a, b)) || newest(a, b)) <= 0 ? a : b);
+          return { ...best.v, matchedBy: best.by };
+        }
+        nearRuns.sort((a, b) => a.diff - b.diff);
+        for (const { v } of nearRuns) {
+          const w = locateOnRoute(profile, v.lat, v.lon, ms(v.recordedAt) || now);
+          if (w && w.off <= ON_ROUTE_M) return { ...v, matchedBy: "near" };
+        }
         if (anyTime || now < start - 2 * 6e4) return null;
         const expected = distAtTime(profile, now);
         const lastStop = profile.stops[profile.stops.length - 1].dist;
         let guess = null;
         for (const v of onLine) {
+          if (wrongWay(v, leg)) continue;
           const w = locateOnRoute(profile, v.lat, v.lon, ms(v.recordedAt) || now);
           if (!w || w.d > lastStop + 40) continue;
           const gap = Math.abs(w.d - expected);
@@ -283,7 +319,7 @@ var require_live = __commonJS({
       function liveStatus(profile, boardIdx, v, now = Date.now()) {
         const seen = ms(v.recordedAt) || now;
         const ageSec = Math.max(0, Math.round((now - seen) / 1e3));
-        const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec, stale: ageSec > FRESH_S, vehicleRef: v.vehicleRef, guess: v.matchedBy === "guess" };
+        const base = { lat: v.lat, lon: v.lon, bearing: v.bearing, ageSec, stale: ageSec > FRESH_S, vehicleRef: v.vehicleRef, guess: v.matchedBy === "guess" || v.matchedBy === "near" };
         const where = locateOnRoute(profile, v.lat, v.lon, seen);
         const board = profile.stops[boardIdx];
         if (!where) return { ...base, state: "unknown" };
@@ -291,7 +327,7 @@ var require_live = __commonJS({
         let delaySec = (seen - schedAt(profile, where.d)) / 1e3;
         const waiting = profile.stops[0].sched === profile.startSched && where.d <= profile.stops[0].dist + 30 && seen < profile.stops[0].sched;
         if (waiting) delaySec = 0;
-        const etaMs = Math.max(now, board.sched + Math.max(delaySec, -120) * 1e3);
+        const etaMs = Math.max(now, board.sched + delaySec * 1e3);
         const stopsAway = profile.stops.slice(0, boardIdx + 1).filter((s) => s.dist > where.d + 15).length;
         return {
           ...base,
@@ -310,6 +346,20 @@ var require_live = __commonJS({
         if (!Number.isFinite(seen) || now - seen > HOLD_S * 1e3) return null;
         const st = liveStatus(profile, boardIdx, last, now);
         return st.state === "unknown" ? null : { ...st, held: true };
+      }
+      function stopStrip(profile, targetIdx, along, n = 6) {
+        const st = profile.stops;
+        const lo = Math.max(0, targetIdx - (n - 1));
+        const count = targetIdx - lo + 1;
+        let i = 0;
+        while (i < targetIdx && st[i + 1].dist <= along + 15) i++;
+        let pos = 1;
+        if (i < targetIdx) {
+          const gap = st[i + 1].dist - st[i].dist;
+          const f = gap > 0 ? Math.max(0, Math.min(1, (along - st[i].dist) / gap)) : 0;
+          pos = count > 1 ? Math.max(0, (i + f - lo) / (count - 1)) : 1;
+        }
+        return { count, pos, near: st[i].name };
       }
       function searchBox(profile, boardIdx, maxSpan = 0.5, pad = 0.01) {
         const board = profile.stops[boardIdx];
@@ -400,7 +450,7 @@ var require_live = __commonJS({
         return { due: false, why: null, arrive };
       }
       const LEAVE_QUIET_MS = 8 * 6e4;
-      const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox };
+      const api = { FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox, wrongWay, stopStrip };
       if (typeof module !== "undefined" && module.exports) module.exports = api;
       else root.HomeLive = api;
     })(typeof self !== "undefined" ? self : exports);
@@ -439,19 +489,21 @@ async function fetchVehicles(apiKey, line, box, { cacheTtl, now = Date.now() } =
   }
   const want = String(line).toLowerCase();
   const oldest = now - MAX_AGE_MIN * 6e4;
-  return parseSiriVm(await res.text()).filter((v) => (v.line.toLowerCase() === want || String(v.lineRef || "").toLowerCase() === want) && !(Date.parse(v.recordedAt) < oldest));
+  return parseSiriVm(await res.text(), want).filter((v) => !(Date.parse(v.recordedAt) < oldest));
 }
-function parseSiriVm(xml) {
+function parseSiriVm(xml, want) {
   const out = [];
   const blocks = xml.match(/<(?:\w+:)?VehicleActivity\b[^>]*>[\s\S]*?<\/(?:\w+:)?VehicleActivity>/g) || [];
   for (const b of blocks) {
+    const lineRef = tag(b, "LineRef");
+    const line = tag(b, "PublishedLineName") || lineRef || "";
+    if (want && line.toLowerCase() !== want && String(lineRef || "").toLowerCase() !== want) continue;
     const lat = num(tag(b, "Latitude"));
     const lon = num(tag(b, "Longitude"));
     if (lat == null || lon == null || lat === 0 && lon === 0) continue;
-    const line = tag(b, "PublishedLineName") || tag(b, "LineRef") || "";
     out.push({
       line,
-      lineRef: tag(b, "LineRef"),
+      lineRef,
       direction: tag(b, "DirectionRef"),
       operator: tag(b, "OperatorRef"),
       origin: clean(tag(b, "OriginName")),
@@ -473,8 +525,11 @@ function parseSiriVm(xml) {
   }
   return [...latest.values()];
 }
+var tagRe = /* @__PURE__ */ new Map();
 function tag(s, name) {
-  const m = s.match(new RegExp(`<(?:\\w+:)?${name}\\b[^>]*>([^<]*)</(?:\\w+:)?${name}>`));
+  let re = tagRe.get(name);
+  if (!re) tagRe.set(name, re = new RegExp(`<(?:\\w+:)?${name}\\b[^>]*>([^<]*)</(?:\\w+:)?${name}>`));
+  const m = re.exec(s);
   return m ? decode(m[1].trim()) : null;
 }
 var num = (v) => v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
@@ -551,7 +606,7 @@ async function sendPush(subscription, message, vapid2, { ttl = 600, urgency = "h
     Urgency: urgency
   };
   if (topic) headers.Topic = topic.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
-  const res = await fetch(subscription.endpoint, { method: "POST", headers, body });
+  const res = await fetch(subscription.endpoint, { method: "POST", headers, body, signal: AbortSignal.timeout(8e3) });
   let reason = "";
   if (!res.ok) {
     try {
@@ -593,7 +648,7 @@ async function checkVapid({ publicKey, privateKey, subject }) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-14a";
+var WORKER_VERSION = "2026-12-22a";
 var CACHE_SECONDS = 10;
 var BACKUP_SECONDS = 300;
 var MAX_SPAN_DEG = 0.6;
@@ -723,6 +778,21 @@ async function loadSubs(env) {
 async function saveSubs(env, subs) {
   await env.SUBS.put(SUBS_KEY, JSON.stringify(subs));
 }
+async function saveChecked(env, subs, removed) {
+  const latest = await loadSubs(env);
+  for (const [endpoint, cur] of Object.entries(latest)) {
+    const mine = subs[endpoint];
+    if (cur.updatedAt === mine?.updatedAt || !mine) {
+      if (mine) latest[endpoint] = mine;
+      else if (removed.has(endpoint)) delete latest[endpoint];
+      continue;
+    }
+    const keep = new Set(cur.legs.map((l) => l.key));
+    for (const [k, m] of Object.entries(mine.mem)) if (keep.has(k.split("#")[0])) cur.mem[k] = m;
+    cur.lastLeave = Math.max(cur.lastLeave || 0, mine.lastLeave || 0);
+  }
+  await saveSubs(env, latest);
+}
 function validSubscription(s) {
   if (!s || typeof s.endpoint !== "string" || !s.keys || typeof s.keys.p256dh !== "string" || typeof s.keys.auth !== "string") return false;
   let u;
@@ -753,6 +823,8 @@ function cleanLeg(l) {
     walkMin,
     belled: l.belled === true,
     offStop: str(l.offStop, 120) ? l.offStop : null,
+    directionId: /^[01]$/.test(String(l.directionId ?? "")) ? String(l.directionId) : null,
+    headsign: str(l.headsign, 120) ? l.headsign : null,
     profile: {
       pts: p.pts,
       startSched: p.startSched,
@@ -847,28 +919,30 @@ async function runAlerts(env, now = Date.now()) {
     else for (const j of js) requests.push({ line, box: j.box, js: [j] });
   }
   const pushes = [];
-  for (const r of requests) {
-    summary.requests++;
-    let vehicles = null;
-    try {
-      vehicles = await fetchVehicles(env.BODS_API_KEY, r.line, r.box);
-    } catch {
-    }
+  summary.requests = requests.length;
+  const answers = await Promise.all(requests.map((r) => fetchVehicles(env.BODS_API_KEY, r.line, r.box).catch(() => null)));
+  for (const [i, r] of requests.entries()) {
+    const vehicles = answers[i];
     for (const j of r.js) {
-      const v = vehicles && import_live.default.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile, now);
-      const sure = v && v.matchedBy !== "guess";
+      const v = vehicles && import_live.default.matchVehicle(vehicles, { routeShortName: j.leg.line, directionId: j.leg.directionId, headsign: j.leg.headsign }, j.profile, now);
+      const sure = v && (v.matchedBy === "time" || v.matchedBy === "ref");
       const st = sure ? import_live.default.liveStatus(j.profile, j.boardIdx, v, now) : null;
       const quiet = !j.leg.belled && now - (j.sub.lastLeave || 0) < import_live.default.LEAVE_QUIET_MS;
       if (j.leg.leaveAt && !j.sub.mem[`${j.leg.key}#leave`] && !quiet) {
         const eta = st && st.state === "coming" ? st.eta : void 0;
         const r2 = import_live.default.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
         if (r2.due) {
-          j.sub.mem[`${j.leg.key}#leave`] = { type: "leave" };
-          j.sub.lastLeave = now;
+          const { sub, leg } = j, lastLeave = sub.lastLeave;
+          const undo = () => {
+            delete sub.mem[`${leg.key}#leave`];
+            sub.lastLeave = lastLeave;
+          };
+          sub.mem[`${leg.key}#leave`] = { type: "leave" };
+          sub.lastLeave = now;
           changed = true;
           const delay = st && st.state === "coming" ? st.delayMin : 0;
           const m2 = import_live.default.alertMessage("leave", delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
-          pushes.push({ sub: j.sub, message: { title: m2.title, body: m2.body, tag: `${j.leg.key}#leave`, type: "leave" } });
+          pushes.push({ sub: j.sub, message: { title: m2.title, body: m2.body, tag: `${j.leg.key}#leave`, type: "leave" }, undo });
         }
       }
       if (j.alightIdx > j.boardIdx && j.leg.profile.alightSched && !j.sub.mem[`${j.leg.key}#off`]) {
@@ -882,11 +956,15 @@ async function runAlerts(env, now = Date.now()) {
           stopsAway: stAl && stAl.state === "coming" ? stAl.stopsAway : void 0
         }, now);
         if (r3.due) {
-          j.sub.mem[`${j.leg.key}#off`] = { type: "alight" };
+          const { sub, leg } = j;
+          const undo = () => {
+            delete sub.mem[`${leg.key}#off`];
+          };
+          sub.mem[`${leg.key}#off`] = { type: "alight" };
           changed = true;
           const stopsAway = stAl && stAl.state === "coming" ? stAl.stopsAway : void 0;
           const m2 = import_live.default.alertMessage("alight", delayMin, { name: j.leg.name, stop: j.leg.offStop || "your stop", stopsAway, due: fmt(stAl && stAl.state === "coming" ? stAl.eta : r3.arrive) });
-          pushes.push({ sub: j.sub, message: { title: m2.title, body: m2.body, tag: `${j.leg.key}#off`, type: "alight" } });
+          pushes.push({ sub: j.sub, message: { title: m2.title, body: m2.body, tag: `${j.leg.key}#off`, type: "alight" }, undo });
         }
       }
       if (!st) continue;
@@ -902,24 +980,30 @@ async function runAlerts(env, now = Date.now()) {
       }
       if (!alert) continue;
       const m = import_live.default.alertMessage(alert, cur.delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, due: cur.eta ? fmt(cur.eta) : "" });
-      pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: j.leg.key, type: alert } });
+      pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: j.leg.key, type: alert }, undo: () => {
+        if (prev) j.sub.mem[j.leg.key] = prev;
+        else delete j.sub.mem[j.leg.key];
+      } });
     }
   }
+  const removed = /* @__PURE__ */ new Set();
   for (const p of pushes) {
     if (!subs[p.sub.endpoint]) continue;
     try {
       const r = await sendPush(p.sub, p.message, vapid(env), { ttl: 600, topic: `${p.message.type}${p.message.tag}` });
       if (r.ok) summary.pushed++;
-      if (r.gone) {
+      else if (r.gone) {
         delete subs[p.sub.endpoint];
+        removed.add(p.sub.endpoint);
         summary.removed++;
         changed = true;
-      }
+      } else if (r.status === 429 || r.status >= 500) p.undo();
     } catch {
+      p.undo();
     }
   }
   if (changed) {
-    await saveSubs(env, subs);
+    await saveChecked(env, subs, removed);
     summary.saved = true;
   }
   return summary;

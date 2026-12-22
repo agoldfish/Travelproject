@@ -206,6 +206,36 @@ test('"get off soon": live 2 stops before, not before boarding, no repeat, timet
   assert.match(offTitles()[0], /Nearly there on the Y1 bus/);
 });
 
+test('push service busy: the alert is sent again next minute, then not repeated', async () => {
+  kv.data.clear(); pushed.length = 0; pushStatus = 503; delayMin = 5; simNow = null;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [leg], min: 2 });
+  assert.equal((await runAlerts(env)).pushed, 0);
+  pushStatus = 201;
+  assert.equal((await runAlerts(env)).pushed, 1);
+  assert.equal((await runAlerts(env)).pushed, 0);
+  assert.equal(pushed.length, 2);
+});
+
+test('changes made on the phone while the check is running are kept', async () => {
+  kv.data.clear(); pushed.length = 0; pushStatus = 201; delayMin = 5; simNow = null;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [leg], min: 2 });
+  const real = globalThis.fetch;
+  const during = (fn) => { let once = true; globalThis.fetch = async (u, o) => { if (once && String(u).includes('data.bus-data')) { once = false; await fn(); } return real(u, o); }; };
+  // The phone adds a second bus mid-check.
+  during(async () => { await new Promise((r) => setTimeout(r, 5)); await post('/push/subscribe', { subscription: phone.sub, legs: [leg, { ...leg, key: 'second|stop', line: 'Z9' }], min: 3 }); });
+  await runAlerts(env);
+  let saved = (await kv.get('subs', 'json'))[phone.sub.endpoint];
+  assert.equal(saved.legs.length, 2);
+  assert.equal(saved.min, 3);
+  assert.equal(saved.mem[leg.key].type, 'late'); // and the alert just sent is remembered
+  // The phone turns alerts off mid-check: it stays off.
+  kv.data.set('subs', JSON.stringify({ [phone.sub.endpoint]: { ...saved, mem: {} } }));
+  during(() => post('/push/unsubscribe', { endpoint: phone.sub.endpoint }));
+  await runAlerts(env);
+  globalThis.fetch = real;
+  assert.deepEqual(await kv.get('subs', 'json'), {});
+});
+
 test('lock-screen notifications have no emoji', () => {
   const emoji = /\p{Extended_Pictographic}/u;
   assert.ok(everyPush.length >= 8, `checked ${everyPush.length} notifications`);

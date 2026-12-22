@@ -25,7 +25,7 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-12-14a'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-22a'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
@@ -172,6 +172,26 @@ async function loadSubs(env) {
 async function saveSubs(env, subs) {
   await env.SUBS.put(SUBS_KEY, JSON.stringify(subs));
 }
+/**
+ * Save after the once-a-minute check. The phone may have changed its watch list (or turned alerts off)
+ * while we were waiting on BODS, so start from what's stored now and add only what the check learned:
+ * what's been alerted, finished journeys, expired phones.
+ */
+async function saveChecked(env, subs, removed) {
+  const latest = await loadSubs(env);
+  for (const [endpoint, cur] of Object.entries(latest)) {
+    const mine = subs[endpoint];
+    if (cur.updatedAt === mine?.updatedAt || !mine) {
+      if (mine) latest[endpoint] = mine;
+      else if (removed.has(endpoint)) delete latest[endpoint];
+      continue;
+    }
+    const keep = new Set(cur.legs.map((l) => l.key));
+    for (const [k, m] of Object.entries(mine.mem)) if (keep.has(k.split('#')[0])) cur.mem[k] = m;
+    cur.lastLeave = Math.max(cur.lastLeave || 0, mine.lastLeave || 0);
+  }
+  await saveSubs(env, latest);
+}
 
 function validSubscription(s) {
   if (!s || typeof s.endpoint !== 'string' || !s.keys || typeof s.keys.p256dh !== 'string' || typeof s.keys.auth !== 'string') return false;
@@ -193,6 +213,7 @@ function cleanLeg(l) {
   return {
     key: l.key, line: l.line, name: l.name, stop: l.stop, at: l.at, leaveAt, walkMin, belled: l.belled === true,
     offStop: str(l.offStop, 120) ? l.offStop : null,
+    directionId: /^[01]$/.test(String(l.directionId ?? '')) ? String(l.directionId) : null, headsign: str(l.headsign, 120) ? l.headsign : null,
     profile: {
       pts: p.pts, startSched: p.startSched, boardSched: p.boardSched, boardStopId: str(p.boardStopId, 120) ? p.boardStopId : null,
       alightSched: Number.isFinite(p.alightSched) ? p.alightSched : null, alightStopId: str(p.alightStopId, 120) ? p.alightStopId : null,
@@ -296,13 +317,14 @@ export async function runAlerts(env, now = Date.now()) {
   }
 
   const pushes = [];
-  for (const r of requests) {
-    summary.requests++;
-    let vehicles = null;
-    try { vehicles = await fetchVehicles(env.BODS_API_KEY, r.line, r.box); } catch { /* leave reminders still work on the timetable */ }
+  // Ask for every route at once, so a slow answer for one doesn't hold up the others' alerts.
+  summary.requests = requests.length;
+  const answers = await Promise.all(requests.map((r) => fetchVehicles(env.BODS_API_KEY, r.line, r.box).catch(() => null))); // null: leave reminders still work on the timetable
+  for (const [i, r] of requests.entries()) {
+    const vehicles = answers[i];
     for (const j of r.js) {
-      const v = vehicles && HomeLive.matchVehicle(vehicles, { routeShortName: j.leg.line }, j.profile, now);
-      const sure = v && v.matchedBy !== 'guess'; // only trust a bus we're sure is yours
+      const v = vehicles && HomeLive.matchVehicle(vehicles, { routeShortName: j.leg.line, directionId: j.leg.directionId, headsign: j.leg.headsign }, j.profile, now);
+      const sure = v && (v.matchedBy === 'time' || v.matchedBy === 'ref'); // only trust a bus we're sure is yours
       const st = sure ? HomeLive.liveStatus(j.profile, j.boardIdx, v, now) : null;
 
       // "Time to leave" reminder (walk to the stop), shifted later or earlier if your bus is live and late or early.
@@ -311,12 +333,14 @@ export async function runAlerts(env, now = Date.now()) {
         const eta = st && st.state === 'coming' ? st.eta : undefined;
         const r2 = HomeLive.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
         if (r2.due) {
-          j.sub.mem[`${j.leg.key}#leave`] = { type: 'leave' };
-          j.sub.lastLeave = now;
+          const { sub, leg } = j, lastLeave = sub.lastLeave;
+          const undo = () => { delete sub.mem[`${leg.key}#leave`]; sub.lastLeave = lastLeave; };
+          sub.mem[`${leg.key}#leave`] = { type: 'leave' };
+          sub.lastLeave = now;
           changed = true;
           const delay = st && st.state === 'coming' ? st.delayMin : 0;
           const m = HomeLive.alertMessage('leave', delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
-          pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: `${j.leg.key}#leave`, type: 'leave' } });
+          pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: `${j.leg.key}#leave`, type: 'leave' }, undo });
         }
       }
 
@@ -333,11 +357,13 @@ export async function runAlerts(env, now = Date.now()) {
           stopsAway: stAl && stAl.state === 'coming' ? stAl.stopsAway : undefined,
         }, now);
         if (r3.due) {
-          j.sub.mem[`${j.leg.key}#off`] = { type: 'alight' };
+          const { sub, leg } = j;
+          const undo = () => { delete sub.mem[`${leg.key}#off`]; };
+          sub.mem[`${leg.key}#off`] = { type: 'alight' };
           changed = true;
           const stopsAway = stAl && stAl.state === 'coming' ? stAl.stopsAway : undefined;
           const m = HomeLive.alertMessage('alight', delayMin, { name: j.leg.name, stop: j.leg.offStop || 'your stop', stopsAway, due: fmt(stAl && stAl.state === 'coming' ? stAl.eta : r3.arrive) });
-          pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: `${j.leg.key}#off`, type: 'alight' } });
+          pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: `${j.leg.key}#off`, type: 'alight' }, undo });
         }
       }
 
@@ -351,20 +377,22 @@ export async function runAlerts(env, now = Date.now()) {
       if (memory !== prev) { j.sub.mem[j.leg.key] = memory; changed = true; }
       if (!alert) continue;
       const m = HomeLive.alertMessage(alert, cur.delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, due: cur.eta ? fmt(cur.eta) : '' });
-      pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: j.leg.key, type: alert } });
+      pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: j.leg.key, type: alert }, undo: () => { if (prev) j.sub.mem[j.leg.key] = prev; else delete j.sub.mem[j.leg.key]; } });
     }
   }
 
+  const removed = new Set();
   for (const p of pushes) {
     if (!subs[p.sub.endpoint]) continue;
     try {
       const r = await sendPush(p.sub, p.message, vapid(env), { ttl: 600, topic: `${p.message.type}${p.message.tag}` });
       if (r.ok) summary.pushed++;
-      if (r.gone) { delete subs[p.sub.endpoint]; summary.removed++; changed = true; }
-    } catch { /* try again next minute */ }
+      else if (r.gone) { delete subs[p.sub.endpoint]; removed.add(p.sub.endpoint); summary.removed++; changed = true; }
+      else if (r.status === 429 || r.status >= 500) p.undo(); // busy: forget we sent it, so next minute tries again
+    } catch { p.undo(); /* no answer: same */ }
   }
 
-  if (changed) { await saveSubs(env, subs); summary.saved = true; }
+  if (changed) { await saveChecked(env, subs, removed); summary.saved = true; }
   return summary;
 }
 

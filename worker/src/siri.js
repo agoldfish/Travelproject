@@ -31,21 +31,27 @@ export async function fetchVehicles(apiKey, line, box, { cacheTtl, now = Date.no
   if (!res.ok) { const e = new Error(`BODS replied ${res.status}`); e.status = res.status; throw e; }
   const want = String(line).toLowerCase();
   const oldest = now - MAX_AGE_MIN * 60e3;
-  return parseSiriVm(await res.text()).filter((v) => (v.line.toLowerCase() === want || String(v.lineRef || '').toLowerCase() === want) && !(Date.parse(v.recordedAt) < oldest));
+  return parseSiriVm(await res.text(), want).filter((v) => !(Date.parse(v.recordedAt) < oldest));
 }
 
-/** Extracts the useful bits of every <VehicleActivity> in a SIRI-VM document. */
-export function parseSiriVm(xml) {
+/**
+ * Extracts the useful bits of every <VehicleActivity> in a SIRI-VM document. With `want` (a lower-case
+ * route number), other routes are skipped before reading the rest of their fields: most of an area's
+ * buses are on other routes, and the Worker's free plan allows very little processor time.
+ */
+export function parseSiriVm(xml, want) {
   const out = [];
   const blocks = xml.match(/<(?:\w+:)?VehicleActivity\b[^>]*>[\s\S]*?<\/(?:\w+:)?VehicleActivity>/g) || [];
   for (const b of blocks) {
+    const lineRef = tag(b, 'LineRef');
+    const line = tag(b, 'PublishedLineName') || lineRef || '';
+    if (want && line.toLowerCase() !== want && String(lineRef || '').toLowerCase() !== want) continue;
     const lat = num(tag(b, 'Latitude'));
     const lon = num(tag(b, 'Longitude'));
     if (lat == null || lon == null || (lat === 0 && lon === 0)) continue;
-    const line = tag(b, 'PublishedLineName') || tag(b, 'LineRef') || '';
     out.push({
       line,
-      lineRef: tag(b, 'LineRef'),
+      lineRef,
       direction: tag(b, 'DirectionRef'),
       operator: tag(b, 'OperatorRef'),
       origin: clean(tag(b, 'OriginName')),
@@ -69,8 +75,11 @@ export function parseSiriVm(xml) {
   return [...latest.values()];
 }
 
+const tagRe = new Map(); // field name → its pattern, made once
 function tag(s, name) {
-  const m = s.match(new RegExp(`<(?:\\w+:)?${name}\\b[^>]*>([^<]*)</(?:\\w+:)?${name}>`));
+  let re = tagRe.get(name);
+  if (!re) tagRe.set(name, (re = new RegExp(`<(?:\\w+:)?${name}\\b[^>]*>([^<]*)</(?:\\w+:)?${name}>`)));
+  const m = re.exec(s);
   return m ? decode(m[1].trim()) : null;
 }
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));

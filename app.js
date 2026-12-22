@@ -132,7 +132,8 @@
   function watchGps() {
     if (watchId != null || !('geolocation' in navigator)) return;
     watchId = navigator.geolocation.watchPosition((pos) => {
-      if (!state.from || state.from.source !== 'gps') return;
+      if (!state.from || state.from.source === 'manual') return;
+      state.from.source = 'gps'; // a Shortcut's starting point becomes live once the phone's own position arrives
       state.from.lat = pos.coords.latitude;
       state.from.lon = pos.coords.longitude;
       state.from.accuracy = pos.coords.accuracy;
@@ -377,13 +378,14 @@
     }).join('');
 
     const fb = firstBus(it);
-    return `<li class="card" data-start="${start.getTime()}" data-end="${end.getTime()}" data-bus="${fb ? esc(liveKey(fb)) : ''}">
+    return `<li class="card" data-key="${esc(itKey(it))}" data-start="${start.getTime()}" data-bus="${fb ? esc(liveKey(fb)) : ''}">
       <div class="card-top">
         <div class="leave"><span class="js-leave">${leaveText(start)}</span><small>${fmtTime(start)} · ${fmtDur(total)} · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
         <div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${cancelled ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(end)}</span></span></div>
         <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about this journey"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg></button>
       </div>
       <div class="ribbon">${ribbon}<div class="progress-dot" hidden></div></div>
+      <div class="missed js-missed" hidden></div>
       <ul class="legs">${legs}</ul>
     </li>`;
   }
@@ -408,13 +410,18 @@
   function tickView() {
     const list = visible();
     document.querySelectorAll('.card').forEach((el) => {
-      const s = +el.dataset.start + liveShift(el.dataset.bus), e = +el.dataset.end + homeShift(el.dataset.bus);
+      const it = state.all.find((x) => itKey(x) === el.dataset.key);
+      if (!it) return;
+      const s = +el.dataset.start + liveShift(el.dataset.bus), out = outlook(it), e = out.end;
       el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : leaveText(new Date(s));
       const homeBy = el.querySelector('.js-home');
-      if (homeBy) homeBy.textContent = fmtTime(new Date(e));
+      if (homeBy) homeBy.textContent = homeByText(out);
+      const missed = el.querySelector('.js-missed');
+      missed.hidden = !out.missed;
+      missed.textContent = out.missed ? missedText(out) : '';
       const dot = el.querySelector('.progress-dot');
       const now = Date.now();
-      if (now > s && now < e) { dot.hidden = false; dot.style.left = `calc(${((now - s) / (e - s)) * 100}% - 2px)`; }
+      if (e && now > s && now < e) { dot.hidden = false; dot.style.left = `calc(${((now - s) / (e - s)) * 100}% - 2px)`; }
       else dot.hidden = true;
     });
 
@@ -422,7 +429,7 @@
     if (showAtStop(list)) return;
     const next = nextJourney(list);
     const sh = shiftOf(next);
-    const start = new Date(+new Date(next.startTime) + sh), end = new Date(+new Date(next.endTime) + Math.max(0, sh));
+    const start = new Date(+new Date(next.startTime) + sh);
     const m = minsUntil(start);
     const firstT = next.legs.find((l) => isTransit(l.mode));
     const ls = firstT && isBusLeg(firstT) ? state.live.get(liveKey(firstT)) : null;
@@ -438,7 +445,7 @@
     } else {
       setHero('Next trip', fmtTime(start), catchTxt, 0);
     }
-    $('homeBy').textContent = `Home by ${fmtTime(end)}`;
+    $('homeBy').textContent = `Home by ${homeByText(outlook(next))}`;
   }
 
   /* ---------------- at the stop ---------------- */
@@ -489,9 +496,8 @@
     }
     const big = m <= 0.25 ? 'Due' : m < 10 ? `${Math.floor(m)}:${String(Math.floor((m % 1) * 60)).padStart(2, '0')}` : m < 60 ? `${Math.round(m)}<small>min</small>` : fmtTime(new Date(a.t));
     setHero(`At ${l.from.name}`, big, `${name} · ${detail}`, 1 - Math.max(0, m) / 15, m < 1, true);
-    const end = new Date(+new Date(it.endTime) + Math.max(0, a.t - +new Date(l.from.scheduledDeparture || l.startTime)));
     const then = more[0] ? ` · then ${legName(more[0].l)} ${fmtTime(new Date(more[0].a.t))}` : '';
-    $('homeBy').textContent = `Home by ${fmtTime(end)}${then}`;
+    $('homeBy').textContent = `Home by ${homeByText(outlook(it))}${then}`;
     return true;
   }
 
@@ -521,8 +527,6 @@
     const { it, l, a, atStop } = j;
     const now = Date.now();
     const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
-    const sched = +new Date(l.from.scheduledDeparture || l.startTime);
-    const shift = Math.max(0, a.t - sched);
     const leaveAt = +new Date(it.startTime) + shiftOf(it);
     let status;
     if (l.cancelled) status = 'cancelled';
@@ -546,7 +550,7 @@
         status,
         leaveAt: !atStop && leaveAt > now ? leaveAt : null, // no 'leave at' once you're at the stop
         dueAt: a.t,
-        homeBy: +new Date(it.endTime) + shift,
+        homeBy: outlook(it).end || +new Date(it.endTime), // the native app needs a time even while we look for one
         delayMin: delay,
         stopsAway: ls?.state === 'coming' ? ls.stopsAway : null,
         // How far through the wait we are: 0 when 30 min out, 1 when the bus is due.
@@ -636,8 +640,56 @@
     const ls = key && state.live.get(key);
     return ls && ls.state === 'coming' && ls.shift ? ls.shift : 0;
   }
-  /** Shift for the time you get home: a late bus makes you later, but an early one doesn't make you earlier. */
-  const homeShift = (key) => Math.max(0, liveShift(key));
+
+  /* ---------------- connections ----------------
+   * A late bus can miss the train (or bus) it connects with. Then the planned "home by" is wrong, so ask the
+   * planner for the next way home from that stop.
+   */
+  const onward = new Map(); // `${itKey}|${missed leg's tripId}` → { arrive, at, busy, best: itinerary | null }
+  /** Live delay of a bus in ms, or null. Kept once you're on board; a "best match" bus isn't sure enough. */
+  function legDelay(l) {
+    if (!isBusLeg(l)) return null;
+    const ls = state.live.get(liveKey(l));
+    if (ls?.state === 'coming') return ls.guess ? null : ls.eta - ls.sched;
+    return lastDelay.get(liveKey(l)) ?? null;
+  }
+  const onwardKey = (it, missed) => `${itKey(it)}|${missed.leg.tripId}`;
+  /** { end, missed, next, looking }: when you'll really be home. `end` is null if you miss a connection and no later one is known. */
+  function outlook(it) {
+    const o = HomeLive.journeyOutlook(it.legs, legDelay);
+    if (!o.missed) return o;
+    const found = onward.get(onwardKey(it, o.missed));
+    // Don't offer an answer that the bus has since become too late for.
+    const next = found?.best && +new Date(found.best.startTime) >= o.missed.arrive - 60e3 ? found.best : null;
+    return { ...o, next, looking: !next && (!found || found.busy), end: next ? +new Date(next.endTime) : null };
+  }
+  const homeByText = (o) => (o.end ? fmtTime(new Date(o.end)) : '–');
+  const legLabel = (l) => `${fmtTime(new Date(l.from.scheduledDeparture || l.startTime))} ${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
+  function missedText(o) {
+    const lost = `Too late for the ${legLabel(o.missed.leg)}.`;
+    if (o.looking) return `${lost} Looking for the next one…`;
+    if (!o.next) return `${lost} No later connection found.`;
+    const l = o.next.legs.find((x) => isTransit(x.mode));
+    return `${lost} ${l ? `Next: ${legLabel(l)} from ${l.from.name}${l.from.track ? `, plat ${l.from.track}` : ''}` : 'Walk from there'}, home by ${fmtTime(new Date(o.end))}.`;
+  }
+  async function findConnections() {
+    await Promise.all(visible().map(async (it) => {
+      const { missed } = HomeLive.journeyOutlook(it.legs, legDelay);
+      if (!missed) return;
+      const key = onwardKey(it, missed), had = onward.get(key), now = Date.now();
+      if (had && (had.busy || (Math.abs(had.arrive - missed.arrive) < 60e3 && now - had.at < 3 * 60e3))) return;
+      const entry = { arrive: missed.arrive, at: now, busy: true, best: had?.best || null };
+      onward.set(key, entry);
+      const s = missed.from.to;
+      try {
+        const r = await getJSON(`${API}/plan?fromPlace=${s.lat},${s.lon}&toPlace=${HOME.lat},${HOME.lon}&time=${encodeURIComponent(new Date(missed.arrive).toISOString())}&numItineraries=4&maxPreTransitTime=1500&maxPostTransitTime=1500${hasRail(it) ? '' : '&transitModes=BUS,COACH'}`, undefined, 15000);
+        const options = [...(r.itineraries || []), ...(r.direct || [])].filter((x) => +new Date(x.startTime) >= missed.arrive - 60e3 && !x.legs.some((l) => l.cancelled));
+        entry.best = options.sort((a, b) => new Date(a.endTime) - new Date(b.endTime))[0] || null;
+        entry.busy = false;
+      } catch { onward.delete(key); /* planner trouble: still looking, ask again next time round */ }
+    }));
+    for (const [k, v] of onward) if (Date.now() - v.at > 3600e3) onward.delete(k);
+  }
 
   const profiles = new Map(); // tripId → Promise<profile>
   const lastDelay = new Map(); // leg key → last live delay in ms (used once you're on board)
@@ -713,9 +765,11 @@
           }
           if (st.state === 'coming') st.shift = HomeLive.leaveShift(st.eta, j.profile.stops[j.boardIdx].sched); // later if late, earlier if early, a minute in hand
           if (st.state === 'coming' && !st.guess) lastDelay.set(key, st.delayMin * 60e3);
+          st.sched = sched;
           state.live.set(key, st);
         }
       }));
+      findConnections().then(tickView);
       updateLiveUI();
       checkAlerts();
       syncPush();
@@ -845,7 +899,7 @@
       const dep = +new Date(waitingAt.l.from.scheduledDeparture || waitingAt.l.startTime);
       if (distM(state.from, stop) > 150 && now >= dep - 60e3) {
         if (now < +new Date(waitingAt.it.endTime) + 10 * 60e3 && (!ridingNow || itKey(ridingNow.it) !== itKey(waitingAt.it))) {
-          ridingNow = { it: waitingAt.it, until: +new Date(waitingAt.it.endTime) + Math.max(0, shiftOf(waitingAt.it)) + 10 * 60e3, startedFrom: stop };
+          ridingNow = { it: waitingAt.it, until: (outlook(waitingAt.it).end || +new Date(waitingAt.it.endTime)) + 10 * 60e3, startedFrom: stop };
           syncPush();
         }
         waitingAt = null;
@@ -855,7 +909,7 @@
     const next = list.length ? nextJourney(list) : null;
     const already = ridingNow && itKey(ridingNow.it) === (lastNext && itKey(lastNext));
     if (!waitingAt && !ridingNow && lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
-      ridingNow = { it: lastNext, until: +new Date(lastNext.endTime) + Math.max(0, shiftOf(lastNext)) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
+      ridingNow = { it: lastNext, until: (outlook(lastNext).end || +new Date(lastNext.endTime)) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
       syncPush();
     }
     lastNext = next && minsUntil(new Date(next.startTime)) > -0.5 ? next : lastNext;
@@ -930,7 +984,7 @@
     // Also belled journeys that are under way.
     for (const it of watchedJourneys()) if (it !== r && watched.has(itKey(it)) && Date.now() >= +new Date(it.startTime)) journeys.push(it);
     const now = Date.now();
-    const here = state.from.source === 'manual' ? null : state.from;
+    const here = state.from.source === 'gps' ? state.from : null; // only a position that follows you
     for (const it of journeys) {
       // If you haven't moved from where the journey started, you probably didn't take it.
       if (it === r && ridingNow?.startedFrom && here && distM(here, ridingNow.startedFrom) < 250 && now > +new Date(it.startTime) + 5 * 60e3) continue;
@@ -1205,6 +1259,7 @@
     if (m) {
       const p = { lat: +m[1], lon: +m[2], name: 'your location', source: 'url' };
       setFrom(p);
+      watchGps(); // then follow you; if location isn't allowed, stay with the Shortcut's position
       nameFor(p).then((n) => { if (state.from === p) { p.name = n; $('fromName').textContent = n; } });
     } else {
       startFromGps();

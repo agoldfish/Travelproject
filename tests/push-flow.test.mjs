@@ -149,7 +149,7 @@ test('"time to leave" reminder: once, at the right time, later for a late bus, w
 
   // Bus 5 min late: the reminder moves ~4 min later (well after the quiet period).
   pushed.length = 0; delayMin = 5;
-  const subs0 = await kv.get('subs', 'json'); for (const v of Object.values(subs0)) v.lastLeave = 0; await kv.put('subs', JSON.stringify(subs0));
+  const state0 = await kv.get('alert-state', 'json'); for (const v of Object.values(state0)) v.lastLeave = 0; await kv.put('alert-state', JSON.stringify(state0));
   await sub([walkLeg('late-run|stop20', board - 8 * MIN)]);
   await runAlerts(env, board - 8 * MIN);
   assert.deepEqual(leaveTitles(), [], 'bus is late, not time yet');
@@ -161,7 +161,7 @@ test('"time to leave" reminder: once, at the right time, later for a late bus, w
   pushed.length = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, opts) => (String(url).startsWith('https://data.bus-data.dft.gov.uk/') ? new Response('down', { status: 503 }) : realFetch(url, opts));
-  const subs1 = await kv.get('subs', 'json'); for (const v of Object.values(subs1)) v.lastLeave = 0; await kv.put('subs', JSON.stringify(subs1));
+  const state1 = await kv.get('alert-state', 'json'); for (const v of Object.values(state1)) v.lastLeave = 0; await kv.put('alert-state', JSON.stringify(state1));
   await sub([walkLeg('no-live|stop20', board - 8 * MIN)]);
   await runAlerts(env, board - 8 * MIN);
   globalThis.fetch = realFetch;
@@ -204,6 +204,40 @@ test('"get off soon": live 2 stops before, not before boarding, no repeat, timet
   globalThis.fetch = realFetch;
   assert.equal(offTitles().length, 1);
   assert.match(offTitles()[0], /Nearly there on the Y1 bus/);
+});
+
+test('a notification the push service refuses for now is sent the next minute, but not once it is old news', async () => {
+  simNow = null; pushed.length = 0; delayMin = 6;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: 'retry|stop20' }], min: 2 });
+  const now = Date.now();
+  pushStatus = 503;
+  assert.equal((await runAlerts(env, now)).pushed, 0);
+  pushStatus = 201; pushed.length = 0;
+  assert.equal((await runAlerts(env, now + MIN)).pushed, 1);
+  assert.match(titles()[0], /min late$/);
+  assert.equal((await runAlerts(env, now + 2 * MIN)).pushed, 0, 'sent once only');
+
+  pushStatus = 503; delayMin = 12;
+  await runAlerts(env, now + 2 * MIN);
+  pushStatus = 201; pushed.length = 0;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [], min: 2 });
+  assert.equal((await runAlerts(env, now + 9 * MIN)).pushed, 0, 'too old to be useful');
+});
+
+test('a watch list sent while the timer is running is kept', async () => {
+  pushStatus = 201; delayMin = 5;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: 'old|stop20' }], min: 2 });
+  const realFetch = globalThis.fetch;
+  let sent = false;
+  globalThis.fetch = async (url, opts) => {
+    if (!sent) { sent = true; await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: 'new|stop20' }], min: 2 }); }
+    return realFetch(url, opts);
+  };
+  const s = await runAlerts(env);
+  globalThis.fetch = realFetch;
+  assert.equal(s.saved, true);
+  const subs = await kv.get('subs', 'json');
+  assert.deepEqual(subs[phone.sub.endpoint].legs.map((l) => l.key), ['new|stop20']);
 });
 
 test('lock-screen notifications have no emoji', () => {

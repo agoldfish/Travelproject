@@ -47,7 +47,8 @@ can add either one (or both) to your home screen.
 
 ## "Hey Siri, get me home" Shortcut
 
-Shortcuts can send your location straight to the app, so it won't ask for location permission:
+Shortcuts can send your location straight to the app, so journeys appear straight away. The app then follows you if you allow
+location; if you don't, it stays with the position the Shortcut sent:
 
 1. Open **Shortcuts → +**.
 2. Add **Get Current Location**.

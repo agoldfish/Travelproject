@@ -25,11 +25,15 @@ import HomeLive from '../../live.js';
 import { fetchVehicles } from './siri.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-12-14a'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-22a'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
-const SUBS_KEY = 'subs';
+// Two documents, each with one writer, so the timer can never overwrite a watch list the phone has just sent:
+const SUBS_KEY = 'subs';         // written when a phone subscribes: { endpoint: { keys, min, legs, ... } }
+const STATE_KEY = 'alert-state'; // written by the timer: { endpoint: { mem, lastLeave, outbox } }
+const MEM_HOURS = 6;             // forget what we've alerted about after this long
+const RETRY_MIN = 5;             // keep retrying a failed notification for this long; after that it's old news
 const MAX_SUBS = 10;
 const MAX_LEGS = 6;
 const MAX_BODY = 400_000;
@@ -194,7 +198,8 @@ function cleanLeg(l) {
     key: l.key, line: l.line, name: l.name, stop: l.stop, at: l.at, leaveAt, walkMin, belled: l.belled === true,
     offStop: str(l.offStop, 120) ? l.offStop : null,
     profile: {
-      pts: p.pts, startSched: p.startSched, boardSched: p.boardSched, boardStopId: str(p.boardStopId, 120) ? p.boardStopId : null,
+      pts: p.pts, startSched: p.startSched, boardSched: p.boardSched, originId: str(p.originId, 120) ? p.originId : null, destId: str(p.destId, 120) ? p.destId : null,
+      boardStopId: str(p.boardStopId, 120) ? p.boardStopId : null,
       alightSched: Number.isFinite(p.alightSched) ? p.alightSched : null, alightStopId: str(p.alightStopId, 120) ? p.alightStopId : null,
       stops: p.stops.map((s) => ({ name: s.name || '', stopId: str(s.stopId, 120) ? s.stopId : null, lat: s.lat, lon: s.lon, sched: s.sched })),
     },
@@ -213,10 +218,8 @@ async function subscribeRoute(body, env, cors) {
     const oldest = Object.values(subs).sort((a, b) => a.updatedAt - b.updatedAt)[0];
     delete subs[oldest.endpoint];
   }
-  // Keep what we've already alerted about, so changing the watch list doesn't repeat alerts.
-  const keep = new Set(legs.map((l) => l.key));
-  const mem = Object.fromEntries(Object.entries(prev?.mem || {}).filter(([k]) => keep.has(k.split('#')[0])));
-  subs[endpoint] = { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, min, legs, mem, lastLeave: prev?.lastLeave || 0, updatedAt: Date.now() };
+  // What we've already alerted about lives in STATE_KEY, so changing the watch list doesn't repeat alerts.
+  subs[endpoint] = { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, min, legs, updatedAt: Date.now() };
   await saveSubs(env, subs);
   return json({ ok: true, watching: legs.length }, 200, cors);
 }
@@ -256,27 +259,35 @@ export async function runAlerts(env, now = Date.now()) {
   const summary = { subs: 0, tracked: 0, requests: 0, pushed: 0, removed: 0, saved: false };
   if (!pushReady(env) || !env.BODS_API_KEY) return summary;
   const subs = await loadSubs(env);
+  const state = (await env.SUBS.get(STATE_KEY, 'json')) || {};
   let changed = false;
+  const pushes = [];
+  for (const [endpoint, s] of Object.entries(state)) {
+    for (const [k, v] of Object.entries(s.mem)) if (now - v.at > MEM_HOURS * 3600e3) { delete s.mem[k]; changed = true; }
+    // Notifications the push service didn't take last time get another go, unless they're old news.
+    if (s.outbox.length) changed = true;
+    if (subs[endpoint]) for (const o of s.outbox) if (now - o.at <= RETRY_MIN * 60e3) pushes.push({ endpoint, ...o });
+    s.outbox = [];
+    if (!subs[endpoint] && !Object.keys(s.mem).length) { delete state[endpoint]; changed = true; }
+  }
+  const queue = (endpoint, message) => {
+    // Newer news about the same thing replaces an unsent older message.
+    for (let i = pushes.length - 1; i >= 0; i--) if (pushes[i].endpoint === endpoint && pushes[i].message.tag === message.tag) pushes.splice(i, 1);
+    pushes.push({ endpoint, message, at: now });
+  };
 
   // Work out which bus legs need checking now.
   const jobs = [];
   for (const sub of Object.values(subs)) {
     summary.subs++;
-    const before = sub.legs.length;
-    // Drop journeys that are over: 10 min after you get off (or after boarding, if we don't know where).
-    sub.legs = sub.legs.filter((l) => (l.profile.alightSched || l.profile.boardSched) > now - 10 * 60e3);
-    if (sub.legs.length !== before) {
-      changed = true;
-      const keep = new Set(sub.legs.map((l) => l.key));
-      for (const k of Object.keys(sub.mem)) if (!keep.has(k.split('#')[0])) delete sub.mem[k];
-    }
+    const mine = (state[sub.endpoint] ||= { mem: {}, lastLeave: 0, outbox: [] });
     for (const leg of sub.legs) {
       const until = leg.profile.alightSched ? leg.profile.alightSched + 5 * 60e3 : leg.profile.boardSched + 2 * 60e3;
       if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 60e3 || now > until) continue;
       const { profile, boardIdx, alightIdx } = HomeLive.restoreProfile(leg.profile);
       // Before boarding, look for the bus up to your stop; once it should have left, up to where you get off.
       const onBoard = alightIdx > boardIdx && now >= leg.profile.boardSched - 2 * 60e3;
-      jobs.push({ sub, leg, profile, boardIdx, alightIdx, box: HomeLive.searchBox(profile, onBoard ? alightIdx : boardIdx) });
+      jobs.push({ sub, mine, leg, profile, boardIdx, alightIdx, box: HomeLive.searchBox(profile, onBoard ? alightIdx : boardIdx) });
     }
   }
   summary.tracked = jobs.length;
@@ -295,7 +306,6 @@ export async function runAlerts(env, now = Date.now()) {
     else for (const j of js) requests.push({ line, box: j.box, js: [j] });
   }
 
-  const pushes = [];
   for (const r of requests) {
     summary.requests++;
     let vehicles = null;
@@ -306,25 +316,25 @@ export async function runAlerts(env, now = Date.now()) {
       const st = sure ? HomeLive.liveStatus(j.profile, j.boardIdx, v, now) : null;
 
       // "Time to leave" reminder (walk to the stop), shifted later or earlier if your bus is live and late or early.
-      const quiet = !j.leg.belled && now - (j.sub.lastLeave || 0) < HomeLive.LEAVE_QUIET_MS; // one reminder at a time
-      if (j.leg.leaveAt && !j.sub.mem[`${j.leg.key}#leave`] && !quiet) {
+      const quiet = !j.leg.belled && now - j.mine.lastLeave < HomeLive.LEAVE_QUIET_MS; // one reminder at a time
+      if (j.leg.leaveAt && !j.mine.mem[`${j.leg.key}#leave`] && !quiet) {
         const eta = st && st.state === 'coming' ? st.eta : undefined;
         const r2 = HomeLive.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
         if (r2.due) {
-          j.sub.mem[`${j.leg.key}#leave`] = { type: 'leave' };
-          j.sub.lastLeave = now;
+          j.mine.mem[`${j.leg.key}#leave`] = { type: 'leave', at: now };
+          j.mine.lastLeave = now;
           changed = true;
           const delay = st && st.state === 'coming' ? st.delayMin : 0;
           const m = HomeLive.alertMessage('leave', delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
-          pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: `${j.leg.key}#leave`, type: 'leave' } });
+          queue(j.sub.endpoint, { title: m.title, body: m.body, tag: `${j.leg.key}#leave`, type: 'leave' });
         }
       }
 
       // "Get off soon": live stops-away to where you get off once the bus has passed your boarding stop,
       // otherwise the timetable plus the last delay we saw.
-      if (j.alightIdx > j.boardIdx && j.leg.profile.alightSched && !j.sub.mem[`${j.leg.key}#off`]) {
+      if (j.alightIdx > j.boardIdx && j.leg.profile.alightSched && !j.mine.mem[`${j.leg.key}#off`]) {
         const stAl = st && st.state === 'gone' ? HomeLive.liveStatus(j.profile, j.alightIdx, v, now) : null;
-        const known = j.sub.mem[j.leg.key];
+        const known = j.mine.mem[j.leg.key];
         const delayMin = stAl && stAl.state === 'coming' ? stAl.delayMin : st && st.state === 'coming' ? st.delayMin : known && Number.isFinite(known.delay) ? known.delay : 0;
         const r3 = HomeLive.alightReminder({
           departAt: j.leg.profile.boardSched,
@@ -333,11 +343,11 @@ export async function runAlerts(env, now = Date.now()) {
           stopsAway: stAl && stAl.state === 'coming' ? stAl.stopsAway : undefined,
         }, now);
         if (r3.due) {
-          j.sub.mem[`${j.leg.key}#off`] = { type: 'alight' };
+          j.mine.mem[`${j.leg.key}#off`] = { type: 'alight', at: now };
           changed = true;
           const stopsAway = stAl && stAl.state === 'coming' ? stAl.stopsAway : undefined;
           const m = HomeLive.alertMessage('alight', delayMin, { name: j.leg.name, stop: j.leg.offStop || 'your stop', stopsAway, due: fmt(stAl && stAl.state === 'coming' ? stAl.eta : r3.arrive) });
-          pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: `${j.leg.key}#off`, type: 'alight' } });
+          queue(j.sub.endpoint, { title: m.title, body: m.body, tag: `${j.leg.key}#off`, type: 'alight' });
         }
       }
 
@@ -346,25 +356,36 @@ export async function runAlerts(env, now = Date.now()) {
       if (st.state === 'gone') cur = now < j.leg.profile.boardSched - 60e3 ? { state: 'gone' } : null;
       else if (st.state === 'coming') cur = { state: 'live', delay: st.delayMin, eta: st.eta };
       if (!cur) continue;
-      const prev = j.sub.mem[j.leg.key] || null;
+      const prev = j.mine.mem[j.leg.key] || null;
       const { alert, memory } = HomeLive.decideAlert(prev, cur, j.sub.min);
-      if (memory !== prev) { j.sub.mem[j.leg.key] = memory; changed = true; }
+      if (memory !== prev) { j.mine.mem[j.leg.key] = { ...memory, at: now }; changed = true; }
       if (!alert) continue;
       const m = HomeLive.alertMessage(alert, cur.delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, due: cur.eta ? fmt(cur.eta) : '' });
-      pushes.push({ sub: j.sub, message: { title: m.title, body: m.body, tag: j.leg.key, type: alert } });
+      queue(j.sub.endpoint, { title: m.title, body: m.body, tag: j.leg.key, type: alert });
     }
   }
 
+  const gone = [];
   for (const p of pushes) {
-    if (!subs[p.sub.endpoint]) continue;
+    const sub = subs[p.endpoint];
+    if (!sub) continue;
+    let retry = true; // unless we learn otherwise: network trouble, or the push service is busy or down
     try {
-      const r = await sendPush(p.sub, p.message, vapid(env), { ttl: 600, topic: `${p.message.type}${p.message.tag}` });
+      const r = await sendPush(sub, p.message, vapid(env), { ttl: 600, topic: `${p.message.type}${p.message.tag}` });
+      retry = !r.ok && (r.status >= 500 || r.status === 429);
       if (r.ok) summary.pushed++;
-      if (r.gone) { delete subs[p.sub.endpoint]; summary.removed++; changed = true; }
+      if (r.gone) { delete subs[p.endpoint]; delete state[p.endpoint]; gone.push(p.endpoint); summary.removed++; changed = true; }
     } catch { /* try again next minute */ }
+    if (retry) { state[p.endpoint].outbox.push({ message: p.message, at: p.at }); changed = true; }
   }
 
-  if (changed) { await saveSubs(env, subs); summary.saved = true; }
+  if (gone.length) {
+    // The only time the timer touches the phones' document: re-read it, then remove just the expired phones.
+    const latest = await loadSubs(env);
+    for (const e of gone) delete latest[e];
+    await saveSubs(env, latest);
+  }
+  if (changed) { await env.SUBS.put(STATE_KEY, JSON.stringify(state)); summary.saved = true; }
   return summary;
 }
 

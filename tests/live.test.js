@@ -249,3 +249,67 @@ test('keepLast holds the last fix through a short feed gap, then lets go', () =>
   assert.equal(L.keepLast(v, profile, BOARD, seen + 11 * MIN), null);
   assert.equal(L.keepLast(null, profile, BOARD, seen), null);
 });
+
+test('an early bus: the whole of it counts, and a late discovery still gets a reminder', () => {
+  const now = st[BOARD - 5].sched - 5 * MIN; // 5 min early
+  const s = L.liveStatus(profile, BOARD, vehicleAt(BOARD - 5, now), now);
+  assert.equal(s.delayMin, -5);
+  assert.equal(s.eta, st[BOARD].sched - 5 * MIN);
+  assert.equal(L.leaveShift(s.eta, st[BOARD].sched), -6 * MIN);
+  // First seen when you should already have set off: say so while the bus can still be caught.
+  const boardSched = 100 * MIN, leaveAt = 92 * MIN, eta = 95 * MIN;
+  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta }, 91 * MIN).due, true);
+  assert.equal(L.leaveReminder({ leaveAt, boardSched, eta }, 94.5 * MIN).due, false);
+});
+
+test('a bus on the same route going the other way is never picked', () => {
+  const now = st[8].sched;
+  const newer = { recordedAt: new Date(now).toISOString() };
+  const mine = { ...vehicleAt(8, now - 30e3), originAimedDeparture: new Date(st[0].sched).toISOString(), vehicleRef: 'mine' };
+  const other = { ...vehicleAt(14, now), ...newer, originAimedDeparture: mine.originAimedDeparture, vehicleRef: 'other' };
+  const atco = (s) => s.stopId.split('_').pop();
+  const pick = (list, p = profile) => L.matchVehicle(list, myLeg, p, now)?.vehicleRef;
+  // Told apart by where the bus starts and ends…
+  const ends = { originRef: 'SOMEWHERE', destinationRef: atco(st[0]) };
+  assert.equal(pick([{ ...other, ...ends }, mine]), 'mine');
+  assert.equal(pick([{ ...other, ...ends }]), undefined);
+  // …also on the slim copy the Worker uses…
+  const slim = L.restoreProfile(L.compactProfile(profile, BOARD)).profile;
+  assert.equal(pick([{ ...other, ...ends }], slim), undefined);
+  // …or by which way it's pointing…
+  // (the real trip goes out and back along the same road, so take just the outward half)
+  const out = { ...profile, stops: st.slice(0, 35) };
+  const headings = Array.from({ length: 36 }, (_, i) => (i + 1) * 10);
+  const wrong = headings.filter((bearing) => L.directionFit(out, { ...other, bearing }) < 0);
+  assert.ok(wrong.length > 0 && wrong.length <= 12, `${wrong.length} of 36 headings are the wrong way`);
+  assert.equal(pick([{ ...other, bearing: wrong[0] }, mine], out), 'mine');
+  assert.equal(pick([{ ...other, bearing: wrong[0] }], out), undefined);
+  assert.equal(L.directionFit(out, { ...other, bearing: 0 }), 0, '0 often means unknown');
+  // …and with nothing to go on, by which is nearer to where ours should be.
+  assert.equal(pick([other, mine]), 'mine');
+  // A known origin always counts as ours.
+  assert.equal(pick([{ ...other, originRef: atco(st[0]) }, mine]), 'other');
+});
+
+test('journeyOutlook: a late bus misses its train, or the gap absorbs the delay', () => {
+  const T0 = Date.parse('2026-12-02T17:00:00Z');
+  const iso = (m) => new Date(T0 + m * MIN).toISOString();
+  const ride = (mode, dep, arr) => ({ mode, startTime: iso(dep), endTime: iso(arr), from: { scheduledDeparture: iso(dep) }, to: { scheduledArrival: iso(arr) } });
+  const walk = (min, end) => ({ mode: 'WALK', duration: min * 60, endTime: iso(end) });
+  const bus = ride('BUS', 5, 20), train = ride('REGIONAL_RAIL', 30, 50);
+  const legs = [walk(5, 5), bus, walk(4, 24), train, walk(6, 56)];
+  const go = (busLate, trainLate = null) => L.journeyOutlook(legs, (l) => (l === bus ? busLate : trainLate));
+  assert.deepEqual(go(null), { end: T0 + 56 * MIN, missed: null });
+  assert.deepEqual(go(6 * MIN), { end: T0 + 56 * MIN, missed: null }); // 6 min late, still makes it: home on time
+  const m = go(7 * MIN).missed;
+  assert.equal(m.leg, train);
+  assert.equal(m.from, bus);
+  assert.equal(m.arrive, T0 + 27 * MIN);
+  assert.equal(go(7 * MIN, 5 * MIN).missed, null); // the connection is late too
+  assert.equal(go(7 * MIN, 5 * MIN).end, T0 + 61 * MIN);
+  // No connection: a late bus makes you late, an early one doesn't get you home sooner.
+  const direct = [walk(5, 5), bus, walk(4, 24)];
+  assert.equal(L.journeyOutlook(direct, () => 8 * MIN).end, T0 + 32 * MIN);
+  assert.equal(L.journeyOutlook(direct, () => -3 * MIN).end, T0 + 24 * MIN);
+  assert.equal(L.journeyOutlook([walk(9, 9)], () => null).end, T0 + 9 * MIN);
+});

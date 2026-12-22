@@ -27,7 +27,12 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   `subs` (phones) and `alert-state` (the cron: what's been alerted, plus failed pushes to retry). Keep it that way. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
-- `tests/`: run `npm install` once, then `npm test`. There are 45 Node tests, with the real Y1 trip as a
+- Live trains: `worker/src/rail.js` asks National Rail (Rail Data Marketplace, secret `RAIL_API_KEY`) and `/trains` serves the
+  app; `stations.js` maps the planner's TIPLOC codes to CRS. `trainStatus` in `live.js` finds your train on the board.
+  Without the key `/trains` answers 501 and the app shows timetable times. `/health` → `liveTrains` says if the key works.
+  Built from other projects' code and fake boards: not yet checked against the real service or real planner stop ids.
+- `vendor/`: Leaflet 1.9.4, hosted here and loaded last so a slow site can't hold up the app.
+- `tests/`: run `npm install` once, then `npm test`. There are 51 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)

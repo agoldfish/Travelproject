@@ -256,6 +256,7 @@ main { max-width: 640px; margin: 0 auto; padding: 10px 16px calc(env(safe-area-i
   vertical-align: 1px; background: var(--live); animation: ping 1.6s infinite;
 }
 .live-line.coming { color: var(--ink); }
+.live-line.train:empty { display: none; }
 .live-line.stale::before { background: var(--sched); animation: none; }
 .live-line.gone { color: var(--accent); }
 .live-bus {

@@ -149,7 +149,7 @@ test('"time to leave" reminder: once, at the right time, later for a late bus, w
 
   // Bus 5 min late: the reminder moves ~4 min later (well after the quiet period).
   pushed.length = 0; delayMin = 5;
-  const subs0 = await kv.get('subs', 'json'); for (const v of Object.values(subs0)) v.lastLeave = 0; await kv.put('subs', JSON.stringify(subs0));
+  const state0 = await kv.get('alert-state', 'json'); for (const v of Object.values(state0)) v.lastLeave = 0; await kv.put('alert-state', JSON.stringify(state0));
   await sub([walkLeg('late-run|stop20', board - 8 * MIN)]);
   await runAlerts(env, board - 8 * MIN);
   assert.deepEqual(leaveTitles(), [], 'bus is late, not time yet');
@@ -161,7 +161,7 @@ test('"time to leave" reminder: once, at the right time, later for a late bus, w
   pushed.length = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, opts) => (String(url).startsWith('https://data.bus-data.dft.gov.uk/') ? new Response('down', { status: 503 }) : realFetch(url, opts));
-  const subs1 = await kv.get('subs', 'json'); for (const v of Object.values(subs1)) v.lastLeave = 0; await kv.put('subs', JSON.stringify(subs1));
+  const state1 = await kv.get('alert-state', 'json'); for (const v of Object.values(state1)) v.lastLeave = 0; await kv.put('alert-state', JSON.stringify(state1));
   await sub([walkLeg('no-live|stop20', board - 8 * MIN)]);
   await runAlerts(env, board - 8 * MIN);
   globalThis.fetch = realFetch;
@@ -206,34 +206,59 @@ test('"get off soon": live 2 stops before, not before boarding, no repeat, timet
   assert.match(offTitles()[0], /Nearly there on the Y1 bus/);
 });
 
-test('push service busy: the alert is sent again next minute, then not repeated', async () => {
-  kv.data.clear(); pushed.length = 0; pushStatus = 503; delayMin = 5; simNow = null;
-  await post('/push/subscribe', { subscription: phone.sub, legs: [leg], min: 2 });
-  assert.equal((await runAlerts(env)).pushed, 0);
-  pushStatus = 201;
-  assert.equal((await runAlerts(env)).pushed, 1);
-  assert.equal((await runAlerts(env)).pushed, 0);
-  assert.equal(pushed.length, 2);
+test('a notification the push service refuses for now is sent the next minute, but not once it is old news', async () => {
+  simNow = null; pushed.length = 0; delayMin = 6;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: 'retry|stop20' }], min: 2 });
+  const now = Date.now();
+  pushStatus = 503;
+  assert.equal((await runAlerts(env, now)).pushed, 0);
+  pushStatus = 201; pushed.length = 0;
+  assert.equal((await runAlerts(env, now + MIN)).pushed, 1);
+  assert.match(titles()[0], /min late$/);
+  assert.equal((await runAlerts(env, now + 2 * MIN)).pushed, 0, 'sent once only');
+
+  pushStatus = 503; delayMin = 12;
+  await runAlerts(env, now + 2 * MIN);
+  pushStatus = 201; pushed.length = 0;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [], min: 2 });
+  assert.equal((await runAlerts(env, now + 9 * MIN)).pushed, 0, 'too old to be useful');
 });
 
-test('changes made on the phone while the check is running are kept', async () => {
+test('a watch list sent while the timer is running is kept', async () => {
+  pushStatus = 201; delayMin = 5;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: 'old|stop20' }], min: 2 });
+  const realFetch = globalThis.fetch;
+  let sent = false;
+  globalThis.fetch = async (url, opts) => {
+    if (!sent) { sent = true; await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: 'new|stop20' }], min: 2 }); }
+    return realFetch(url, opts);
+  };
+  const s = await runAlerts(env);
+  globalThis.fetch = realFetch;
+  assert.equal(s.saved, true);
+  const subs = await kv.get('subs', 'json');
+  assert.deepEqual(subs[phone.sub.endpoint].legs.map((l) => l.key), ['new|stop20']);
+});
+
+test('the same bus from a different stop does not start its alerts again', async () => {
   kv.data.clear(); pushed.length = 0; pushStatus = 201; delayMin = 5; simNow = null;
-  await post('/push/subscribe', { subscription: phone.sub, legs: [leg], min: 2 });
-  const real = globalThis.fetch;
-  const during = (fn) => { let once = true; globalThis.fetch = async (u, o) => { if (once && String(u).includes('data.bus-data')) { once = false; await fn(); } return real(u, o); }; };
-  // The phone adds a second bus mid-check.
-  during(async () => { await new Promise((r) => setTimeout(r, 5)); await post('/push/subscribe', { subscription: phone.sub, legs: [leg, { ...leg, key: 'second|stop', line: 'Z9' }], min: 3 }); });
-  await runAlerts(env);
-  let saved = (await kv.get('subs', 'json'))[phone.sub.endpoint];
-  assert.equal(saved.legs.length, 2);
-  assert.equal(saved.min, 3);
-  assert.equal(saved.mem[leg.key].type, 'late'); // and the alert just sent is remembered
-  // The phone turns alerts off mid-check: it stays off.
-  kv.data.set('subs', JSON.stringify({ [phone.sub.endpoint]: { ...saved, mem: {} } }));
-  during(() => post('/push/unsubscribe', { endpoint: phone.sub.endpoint }));
-  await runAlerts(env);
-  globalThis.fetch = real;
-  assert.deepEqual(await kv.get('subs', 'json'), {});
+  for (const stop of ['stop20', 'stop21', 'stop22']) {
+    await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: `same-bus|${stop}` }], min: 2 });
+    await runAlerts(env);
+  }
+  assert.equal(titles().length, 1);
+});
+
+test('if what was sent cannot be saved, nothing is sent (it would repeat every minute)', async () => {
+  kv.data.clear(); pushed.length = 0; pushStatus = 201; delayMin = 5; simNow = null;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: 'full|stop20' }], min: 2 });
+  const put = kv.put;
+  kv.put = async () => { throw new Error('daily limit reached'); };
+  for (let i = 0; i < 3; i++) await assert.rejects(runAlerts(env));
+  kv.put = put;
+  assert.equal(pushed.length, 0);
+  assert.equal((await runAlerts(env)).pushed, 1, 'sent once storage works again');
+  assert.equal((await runAlerts(env)).pushed, 0);
 });
 
 test('lock-screen notifications have no emoji', () => {

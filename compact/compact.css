@@ -121,7 +121,7 @@
 .compact .progress-dot { background: var(--ink); box-shadow: none; }
 
 /* Status colours: red for bad, green for good, grey for timetable. */
-.compact .late, .compact .cancel, .compact .live-line.gone, .compact .status.err { color: var(--late); }
+.compact .late, .compact .missed, .compact .cancel, .compact .live-line.gone, .compact .status.err { color: var(--late); }
 .compact .ontime { color: var(--live); }
 .compact .dot.live { background: var(--live); box-shadow: none; }
 

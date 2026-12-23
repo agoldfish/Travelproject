@@ -246,6 +246,7 @@ main { max-width: 640px; margin: 0 auto; padding: 10px 16px calc(env(safe-area-i
 .leg .when { text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .leg .when small { display: block; font-weight: 700; font-size: 12px; }
 .late { color: var(--accent); }
+.missed { margin: 8px 0 2px; font-size: .85rem; font-weight: 700; color: var(--accent); }
 .live-line {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   margin-top: 1px; font-size: 12px; font-weight: 700; line-height: 1.3; color: var(--muted);
@@ -255,6 +256,7 @@ main { max-width: 640px; margin: 0 auto; padding: 10px 16px calc(env(safe-area-i
   vertical-align: 1px; background: var(--live); animation: ping 1.6s infinite;
 }
 .live-line.coming { color: var(--ink); }
+.live-line.train:empty { display: none; }
 .live-line.stale::before { background: var(--sched); animation: none; }
 .live-line.gone { color: var(--accent); }
 .live-bus {

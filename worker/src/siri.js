@@ -55,6 +55,8 @@ export function parseSiriVm(xml, want) {
       direction: tag(b, 'DirectionRef'),
       operator: tag(b, 'OperatorRef'),
       origin: clean(tag(b, 'OriginName')),
+      originRef: tag(b, 'OriginRef'),
+      destinationRef: tag(b, 'DestinationRef'),
       destination: clean(tag(b, 'DestinationName')),
       originAimedDeparture: tag(b, 'OriginAimedDepartureTime'),
       lat,

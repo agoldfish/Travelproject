@@ -19,13 +19,20 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   delay, stops away and ETA, decides alerts (`decideAlert`, with hysteresis), times the walk-to-the-stop
   reminder (`leaveReminder`, one at a time via `LEAVE_QUIET_MS`), times the "get off soon" alert
   (`alightReminder`, with `alightingIndex` and the route copy reaching the get-off stop) and words them
-  (`alertMessage`). The app keeps the journey you're on (`riding()`) watched until you arrive.
+  (`alertMessage`). `journeyOutlook` spots a late bus missing its connection; the app then asks the planner for the
+  next way home from that stop (`findConnections`, `outlook`). The app keeps the journey you're on (`riding()`) watched until you arrive.
 - `sw.js`: offline shell, push handler, notification click. Bump `CACHE` when shell files change.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push
-  subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. `worker/dist/hometime-worker.js` is
+  subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has two documents with one writer each:
+  `subs` (phones) and `alert-state` (the cron: what's been alerted, plus failed pushes to retry). Keep it that way. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
-- `tests/`: run `npm install` once, then `npm test`. There are 47 Node tests, with the real Y1 trip as a
+- Live trains: `worker/src/rail.js` asks National Rail (Rail Data Marketplace, secret `RAIL_API_KEY`) and `/trains` serves the
+  app; `stations.js` maps the planner's TIPLOC codes to CRS. `trainStatus` in `live.js` finds your train on the board.
+  Without the key `/trains` answers 501 and the app shows timetable times. `/health` → `liveTrains` says if the key works.
+  Built from other projects' code and fake boards: not yet checked against the real service or real planner stop ids.
+- `vendor/`: Leaflet 1.9.4, hosted here and loaded last so a slow site can't hold up the app.
+- `tests/`: run `npm install` once, then `npm test`. There are 59 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)
@@ -40,7 +47,8 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
     10 min old, and the app marks fixes over 3 min as stale and holds the last fix through gaps (`keepLast`).
   - Match buses by route number plus `OriginAimedDepartureTime`; when missing, `DatedVehicleJourneyRef` as HHMM.
   - **Direction matters.** Both ends of a route often start a bus at the same minute. BODS `DirectionRef`
-    outbound/inbound = planner `directionId` 0/1; `wrongWay` refuses a mismatch unless the destinations agree.
+    outbound/inbound = planner `directionId` 0/1; `sameWay` refuses a mismatch unless the destinations agree.
+    If a bus sends no direction, `directionFit` works it out from its first/last stop codes, then its bearing.
     Before that (50 min replay, 22 Dec 2026), 321 of 2,253 matches followed a bus going the other way.
   - The planner's timetable can differ from the one being run (Christmas week: route 8 planned 17:18/17:30/17:42,
     ran 17:23/17:36/17:49). `matchedBy: 'near'` then uses the closest same-way run within 7 min as a best match;
@@ -85,8 +93,11 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - "On the bus" is confirmed (`ridingNow.seen`) by leaving the stop you were seen at once your bus was due, or by
   moving with the bus's live position for 40 s. Only then does the header say "You're on the …" (`onBus`), and
   `state.ride` follows the bus to your get-off stop.
-- Home by = plan + the last bus's delay (`legDelays`); a late first bus only counts past the wait at the change.
-- The Worker re-reads storage before saving (`saveChecked`) and retries a push next minute if the service was busy.
+- Home by comes from `outlook`; if a connection is missed, the open card's steps continue with the next way home.
+- Repeating alerts (owner's report, 23 Dec 2026): alerts were remembered per bus *and stop*, so re-planning on the move
+  started them again, and a wobbling delay sent late/back on time/late. Now remembered per bus (`tripKey`), with one
+  "early" and one "back on time" each (`decideAlert`). The Worker saves alert memory before sending, and sends nothing
+  if the save fails. Two sessions had changed the same code that day: fetch `main` before starting work.
 - The native iOS app (Live Activity) is in `agoldfish/iOS-thing` (`home-time-live-activity/`): Phase 1 code is
   written but has never been compiled (no Mac reachable from cloud sessions). PR #2 there is open.
 

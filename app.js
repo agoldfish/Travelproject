@@ -33,15 +33,18 @@
   const isTransit = (m) => m !== 'WALK' && m !== 'BIKE' && m !== 'CAR';
 
   const $ = (id) => document.getElementById(id);
+  const TIMELINE = !document.body.classList.contains('compact'); // the full view: bus strip, step-by-step card, one-line rows
   const state = {
     from: null,          // {lat, lon, name, source}
     all: [],             // merged itineraries
     filter: 'all',
     selected: 0,
+    pick: null,          // full view: the journey you tapped open, if any
     editing: 'from',   // which place the search box is setting
     lastFetch: 0,
     loading: false,
     live: new Map(),     // "tripId|stopId" → live bus status
+    ride: new Map(),     // same key → live status up to where you get off, for the bus you're on
   };
   let proxyUrl = BODS_PROXY;
   try { proxyUrl = localStorage.getItem(PROXY_KEY) || BODS_PROXY; } catch { /* ignore */ }
@@ -67,11 +70,12 @@
     if (!(HOME && state.from && distM(state.from, HOME) < 250)) return false;
     const r = typeof riding === 'function' ? riding() : null;
     const lastRide = r && [...r.legs].reverse().find((l) => isTransit(l.mode));
-    return !(lastRide && Date.now() < +new Date(lastRide.to.scheduledArrival || lastRide.endTime) + 60e3);
+    return !(lastRide && Date.now() < +new Date(lastRide.to.scheduledArrival || lastRide.endTime) + Math.max(0, lateMs(lastRide) || 0) + 60e3);
   };
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const fmtTime = (d) => d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+  const ukTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }); // slow to create, so made once
+  const fmtTime = (d) => ukTime.format(d);
   const minsUntil = (d) => (d - Date.now()) / 60000;
   const fmtDur = (sec) => {
     const m = Math.round(sec / 60);
@@ -171,10 +175,17 @@
   /* ---------------- search box ---------------- */
   function openFromForm(mode = 'from') {
     state.editing = mode;
+    openSettings(true);
     $('fromForm').hidden = false;
     $('fromInput').placeholder = mode === 'home' ? 'Home address or postcode' : 'Type a place, stop or postcode';
     $('useGps').textContent = mode === 'home' ? "I'm at home now" : 'Use GPS';
     $('fromInput').focus();
+  }
+  function openSettings(open) {
+    if (!$('setPanel')) return;
+    $('setPanel').hidden = !open;
+    $('setBtn').textContent = open ? 'Done' : 'Change';
+    $('setBtn').setAttribute('aria-expanded', String(open));
   }
   let suggestTimer, suggestCtl;
   function onSuggestInput() {
@@ -202,6 +213,7 @@
     $('suggestions').innerHTML = '';
     $('fromInput').value = '';
     $('fromForm').hidden = true;
+    openSettings(false);
     if (state.editing === 'home') saveHome({ lat: p.lat, lon: p.lon, name: p.name });
     else setFrom(p);
   }
@@ -226,8 +238,8 @@
     const base = `${API}/plan?fromPlace=${state.from.lat},${state.from.lon}&toPlace=${HOME.lat},${HOME.lon}&numItineraries=6&maxPreTransitTime=1500&maxPostTransitTime=1500`;
     try {
       const [any, bus] = await Promise.allSettled([
-        getJSON(base, signal),
-        getJSON(`${base}&transitModes=BUS,COACH`, signal),
+        getJSON(base, signal, 20000), // one stuck request mustn't hold up the other
+        getJSON(`${base}&transitModes=BUS,COACH`, signal, 20000),
       ]);
       if (signal.aborted) return;
       if (any.status === 'rejected' && bus.status === 'rejected') throw any.reason;
@@ -280,6 +292,27 @@
       .slice(0, 6);
   }
 
+  /** The journeys on screen: the one you're on (if any), then the ones you could take. */
+  function listed() {
+    const ride = TIMELINE && !atHome() ? onBus() : null;
+    let list = visible();
+    if (TIMELINE) {
+      // Leave out buses and trains that have already gone from your stop.
+      const still = list.filter((it) => { const l = it.legs.find((x) => isTransit(x.mode)); return !l || l.cancelled || arrivalAt(l).t > Date.now() - 2 * 60e3; });
+      if (still.length) list = still;
+    }
+    return ride ? [ride.it, ...list.filter((it) => itKey(it) !== itKey(ride.it))] : list;
+  }
+
+  /** Which card to open: the one you tapped, else the journey the top of the screen is about. */
+  function openIndex(list) {
+    const at = (key) => list.findIndex((it) => itKey(it) === key);
+    if (state.pick && at(state.pick) >= 0) return at(state.pick);
+    if (rideKey) return 0;
+    const here = departuresHere(list);
+    return Math.max(0, at(itKey(here.length ? here[0].it : nextJourney(list))));
+  }
+
   /* ---------------- rendering ---------------- */
   function status(msg, err = false) {
     const s = $('status'); s.textContent = msg; s.classList.toggle('err', !!err);
@@ -302,9 +335,12 @@
     return Math.round((new Date(act) - new Date(sch)) / 60000);
   }
 
+  let rideKey = '';
+  let shown = []; // the journeys on the cards, in order
   function render() {
-    const list = visible();
+    const list = listed();
     const ol = $('journeys');
+    rideKey = TIMELINE && !atHome() && onBus() ? itKey(list[0]) : '';
 
     if (atHome()) {
       setHero("You're home", 'Home', 'Kettle on?', 1);
@@ -313,6 +349,10 @@
       drawMap(null); return;
     }
 
+    if (!list.length && TIMELINE && state.lastFetch && state.direct) {
+      ol.innerHTML = '<li class="empty"><b>Close enough to walk</b></li>'; // tickView shows how long it takes
+      drawMap(state.direct); tick(); return;
+    }
     if (!list.length) {
       ol.innerHTML = state.all.length || state.lastFetch
         ? `<li class="empty"><div class="big">🦗</div><b>No ${state.filter === 'train' ? 'train ' : state.filter === 'bus' ? 'bus ' : ''}journeys found right now.</b><br>${state.filter !== 'all' ? 'Try the ✨ Best tab.' : 'Services may have finished for the night — try a taxi 🚕'}</li>`
@@ -322,12 +362,16 @@
       drawMap(null); return;
     }
 
+    if (TIMELINE) state.selected = openIndex(list);
     if (state.selected >= list.length) state.selected = 0;
-    ol.innerHTML = list.map(cardHTML).join('');
+    shown = list;
+    ol.innerHTML = TIMELINE
+      ? list.map((it, i) => (i === 1 ? `<li class="later">${rideKey ? 'Other ways home' : 'Later'}</li>` : '') + (i === state.selected ? stepCardHTML(it) : rowHTML(it))).join('')
+      : list.map(cardHTML).join('');
     ol.querySelectorAll('.card').forEach((el, i) => {
       el.style.animationDelay = `${i * 60}ms`;
-      el.addEventListener('click', () => { state.selected = i; markSelected(); drawMap(list[i]); });
-      el.querySelector('.bell').addEventListener('click', (e) => { e.stopPropagation(); toggleWatch(list[i]); });
+      el.addEventListener('click', () => { if (TIMELINE) { if (state.selected !== i) { state.pick = itKey(list[i]); render(); } return; } state.selected = i; markSelected(); drawMap(list[i]); });
+      el.querySelector('.bell')?.addEventListener('click', (e) => { e.stopPropagation(); toggleWatch(list[i]); });
     });
     markSelected();
     drawMap(list[state.selected]);
@@ -391,6 +435,92 @@
     </li>`;
   }
 
+  /* ---- full view: the selected journey step by step, the others as one line each ---- */
+  const cardAttrs = (it) => { const fb = firstBus(it); return `data-start="${+new Date(it.startTime)}" data-bus="${fb ? esc(liveKey(fb)) : ''}"`; };
+  const homeByHTML = (it) => {
+    const live = it.legs.some((l) => l.realTime);
+    return `<div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${it.legs.some((l) => l.cancelled) ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(new Date(it.endTime))}</span></span></div>`;
+  };
+  const badgeHTML = (l) => `<span class="badge" style="background:${legColor(l)};color:${legText(l)}">${esc(legName(l))}</span>`;
+  const BELL = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg>';
+
+  function stepCardHTML(it) {
+    return `<li class="card" ${cardAttrs(it)}>
+      <div class="card-top"><div class="leave"><span class="js-leave">${leaveText(new Date(it.startTime))}</span></div>${homeByHTML(it)}
+        <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about this journey">${BELL}</button></div>
+      <div class="missed js-missed" hidden></div>
+      <ol class="steps">${stepsHTML(it)}</ol>
+    </li>`;
+  }
+
+  /** Each step with its best current time; when that differs from the timetable, the old time is crossed out. */
+  function stepsHTML(it) {
+    const step = (t, sched, title, sub, color) => {
+      const now = fmtTime(new Date(t)), was = fmtTime(new Date(sched));
+      return `<li${color ? ` style="--c:${color}"` : ''}><div class="at">${now}${was !== now ? `<s>${was}</s>` : ''}</div><div class="do">${title}${sub ? `<small>${sub}</small>` : ''}</div></li>`;
+    };
+    const ride = onBus();
+    const riding = ride && itKey(ride.it) === itKey(it);
+    const out = [];
+    // If a late bus misses its connection, the rest is the next way home from there.
+    const o = outlook(it);
+    const legs = o.missed?.from ? [...it.legs.slice(0, it.legs.indexOf(o.missed.from) + 1), ...(o.next?.legs || [])] : it.legs;
+    const late = legDelays(legs);
+    const last = legs[legs.length - 1];
+    let prevEnd = null;
+    for (const [i, l] of legs.entries()) {
+      if (!isTransit(l.mode)) {
+        if (l === last && out.length) continue; // the walk home is part of the last line
+        if (riding || l.duration < 60) continue;
+        const next = legs[i + 1];
+        const t = prevEnd ?? +new Date(l.startTime) + shiftOf(it);
+        const spare = next && isTransit(next.mode) ? Math.floor((arrivalAt(next).t - t - l.duration * 1000) / 60000) : 0;
+        out.push(step(t, t, `<b>${modeInfo(l.mode).label} ${fmtDur(l.duration)}</b>`, `to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}${spare >= 1 ? ` · ${spare} min in hand` : ''}`));
+        continue;
+      }
+      const sched = +new Date(l.from.scheduledDeparture || l.startTime);
+      const tr = trainNow(l);
+      const track = l.from.track && !tr?.platform ? ` · plat ${esc(l.from.track)}` : ''; // the live line has it
+      const on = riding && l === ride.l;
+      let info;
+      if (l.cancelled) info = '<span class="late">Cancelled</span>';
+      else if (on) info = 'You\'re on this one';
+      else if (tr) info = trainText(tr);
+      else if (proxyUrl && isBusLeg(l)) info = `<span class="live-line" data-key="${esc(liveKey(l))}">looking for this bus…</span>`;
+      else { const d = l.realTime ? delayInfo(l.from, 'departure') : null; info = d == null ? 'timetable time' : d > 0 ? `<span class="late">${d} min late</span>` : '<span class="ontime">on time</span>'; }
+      out.push(step(on ? sched + (lastDelay.get(liveKey(l)) || 0) : arrivalAt(l).t, sched, `${badgeHTML(l)}<b>${esc(l.from.name)}</b>${track}`, `to ${esc(l.headsign || l.to.name)}<br>${info}`, legColor(l)));
+      const off = on && ride.rl?.state === 'coming' ? ride.rl.eta : +new Date(l.endTime) + Math.max(0, late.get(l));
+      const n = (l.intermediateStops || []).length + 1;
+      out.push(step(off, +new Date(l.to.scheduledArrival || l.endTime), `<b>Get off at ${esc(l.to.name)}</b>`, on ? (alertPrefs.on ? 'you\'ll get an alert before it' : '') : `${n} stop${n === 1 ? '' : 's'}`));
+      prevEnd = off;
+    }
+    if (o.end) out.push(step(o.end, +new Date(last.endTime), '<b>Home</b>', !isTransit(last.mode) && out.length ? `after a ${fmtDur(last.duration)} walk` : ''));
+    else out.push('<li><div class="at">–</div><div class="do"><b>Home</b></div></li>');
+    return out.join('');
+  }
+
+  function rowHTML(it) {
+    const l = it.legs.find((x) => isTransit(x.mode));
+    return `<li class="card mini" ${cardAttrs(it)}>
+      ${l ? badgeHTML(l) : '<span class="badge">Walk</span>'}
+      <div class="mid"><b class="js-leave">${leaveText(new Date(it.startTime))}</b><small class="js-row">${rowText(it)}</small></div>${homeByHTML(it)}
+    </li>`;
+  }
+
+  /** One line on when the first bus or train goes and how sure we are. */
+  function rowText(it) {
+    const l = it.legs.find((x) => isTransit(x.mode));
+    if (!l) return '';
+    if (l.cancelled || trainNow(l)?.cancelled) return '<span class="late">Cancelled</span>';
+    const o = outlook(it);
+    if (o.missed) return `<span class="late">${o.missed.cancelled ? `the ${esc(legName(o.missed.leg))} is cancelled` : `too late for the ${esc(legName(o.missed.leg))}`}</span>${o.next ? ' · next one found' : ''}`;
+    const a = arrivalAt(l);
+    const d = a.src === 'live' ? a.ls.delayMin : a.src === 'realtime' ? a.delay : null;
+    const how = a.src === 'live' && a.ls.guess ? 'best match' : a.train?.delayed ? '<span class="late">delayed</span>' : d == null ? 'timetable' : d > 0 ? `<span class="late">${d} min late</span>` : d < 0 ? `<span class="ontime">${-d} min early</span>` : '<span class="ontime">on time</span>';
+    const change = it.transfers ? ` · ${it.transfers} change${it.transfers === 1 ? '' : 's'}` : '';
+    return `${modeInfo(l.mode).label.toLowerCase()} due ${fmtTime(new Date(a.t))} · ${how}${change}`;
+  }
+
   function leaveText(start) {
     const m = minsUntil(start);
     if (m < -0.5) return 'On the way';
@@ -404,29 +534,42 @@
     tickView();
     syncNative();
     if (HOME && !atHome()) updateRiding(visible());
+    const ride = TIMELINE && HOME && !atHome() ? onBus() : null;
+    if (TIMELINE && shown.length && (ride ? itKey(ride.it) : '') !== rideKey) { state.pick = null; render(); return; } // got on or off
+    if (TIMELINE && shown.length && openIndex(shown) !== state.selected) { render(); return; } // the countdown moved on
     checkLeave();
     checkAlight();
   }
 
   function tickView() {
     const list = visible();
-    document.querySelectorAll('.card').forEach((el) => {
-      const it = state.all.find((x) => itKey(x) === el.dataset.key);
+    drawStrip(null);
+    $('routeLine') && ($('routeLine').innerHTML = `<b>${esc((state.from?.name || 'Finding you…').replace(/^near /, '').split(',')[0])}</b><span>to <b>${HOME ? 'Home' : '…'}</b></span>`);
+    document.querySelectorAll('.card').forEach((el, i) => {
+      const it = shown[i];
       if (!it) return;
       const s = +el.dataset.start + liveShift(el.dataset.bus), out = outlook(it), e = out.end;
-      el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : leaveText(new Date(s));
+      el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : rideKey && i === 0 ? (e ? toGoText(e) : 'On the way') : leaveText(new Date(s));
       const homeBy = el.querySelector('.js-home');
       if (homeBy) homeBy.textContent = homeByText(out);
       const missed = el.querySelector('.js-missed');
-      missed.hidden = !out.missed;
-      missed.textContent = out.missed ? missedText(out) : '';
+      if (missed) { missed.hidden = !out.missed; missed.textContent = out.missed ? missedText(out) : ''; }
       const dot = el.querySelector('.progress-dot');
+      if (!dot) return;
       const now = Date.now();
       if (e && now > s && now < e) { dot.hidden = false; dot.style.left = `calc(${((now - s) / (e - s)) * 100}% - 2px)`; }
       else dot.hidden = true;
     });
 
-    if (!list.length || !state.from || !HOME || atHome()) return;
+    if (!state.from || !HOME || atHome()) return;
+    if (TIMELINE && showOnBus()) return;
+    if (!list.length) {
+      if (!TIMELINE || !state.lastFetch || !state.direct) return;
+      const secs = state.direct.duration || (new Date(state.direct.endTime) - new Date(state.direct.startTime)) / 1000;
+      setHero('Walk home', `${Math.max(1, Math.round(secs / 60))}<small>min</small>`, "You're close enough to walk", 1);
+      $('homeBy').textContent = `Home by ${fmtTime(new Date(Date.now() + secs * 1000))}`;
+      return;
+    }
     if (showAtStop(list)) return;
     const next = nextJourney(list);
     const sh = shiftOf(next);
@@ -435,10 +578,11 @@
     const firstT = next.legs.find((l) => isTransit(l.mode));
     const ls = firstT && isBusLeg(firstT) ? state.live.get(liveKey(firstT)) : null;
     const liveTxt = ls?.state === 'coming' ? (ls.delayMin > 0 ? ` · ${ls.delayMin} min late` : ls.delayMin < 0 ? ` · ${-ls.delayMin} min early` : ' · on time') : '';
-    const catchTxt = firstT ? `for the ${legName(firstT)} ${modeInfo(firstT.mode).label.toLowerCase()}${liveTxt}` : 'walk home';
+    if (ls?.state === 'coming') drawStrip(ls.strip, legName(firstT), awayText(ls), `Your stop, due ${fmtTime(new Date(ls.eta))}`);
+    const catchTxt = firstT && TIMELINE ? `for the ${legName(firstT)} from ${firstT.from.name}${liveTxt.replace(' · ', ', ')}` : firstT ? `for the ${legName(firstT)} ${modeInfo(firstT.mode).label.toLowerCase()}${liveTxt}` : 'walk home';
 
     if (m <= 0.5) {
-      setHero('Leave now', 'Go', `${catchTxt} from ${firstT ? firstT.from.name : 'here'}`, 1, true);
+      setHero('Leave now', 'Go', TIMELINE ? catchTxt : `${catchTxt} from ${firstT ? firstT.from.name : 'here'}`, 1, true);
     } else if (m < 60) {
       const mm = Math.floor(m), ss = Math.floor((m - mm) * 60);
       const big = m < 10 ? `${mm}:${String(ss).padStart(2, '0')}` : `${mm}<small>min</small>`;
@@ -447,6 +591,58 @@
       setHero('Next trip', fmtTime(start), catchTxt, 0);
     }
     $('homeBy').textContent = `Home by ${homeByText(outlook(next))}`;
+  }
+
+  /* ---------------- the bus strip, and being on the bus (full view) ---------------- */
+  const awayText = (ls) => (ls.waiting ? 'Waiting to start' : ls.stopsAway === 0 ? 'At your stop now' : ls.stopsAway === 1 ? 'Your stop is next' : `${ls.stopsAway} stops away`);
+  const toGoText = (home) => { const m = Math.max(1, Math.ceil(minsUntil(home))); return `Home in ${fmtDur(m * 60)}`; };
+
+  /** The line of stops with the bus on it. strip comes from HomeLive.stopStrip; null hides it. */
+  function drawStrip(strip, name, left, right) {
+    const box = $('strip');
+    if (!box) return;
+    box.hidden = !strip;
+    if (!strip) return;
+    const pct = (x) => (4 + x * 92).toFixed(1);
+    const stops = Array.from({ length: strip.count }, (_, i) => {
+      const at = strip.count > 1 ? i / (strip.count - 1) : 1;
+      return `<i class="${i === strip.count - 1 ? 'you' : at <= strip.pos ? 'past' : ''}" style="left:${pct(at)}%"></i>`;
+    }).join('');
+    const html = `<div class="line"><span class="done" style="width:${(strip.pos * 92).toFixed(1)}%"></span>${stops}<b style="left:${pct(strip.pos)}%">${esc(name)}</b></div><div class="ends"><span>${esc(left)}</span><span>${esc(right)}</span></div>`;
+    if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+  }
+
+  /**
+   * The bus or train you're on: { it, l, rl } or null. Only when we're fairly sure: you were seen waiting at its
+   * stop and have left it, or you've been moving along with its live position (see updateRiding).
+   */
+  function onBus() {
+    const it = riding();
+    if (!it || !ridingNow.seen || !state.from || state.from.source === 'manual') return null;
+    const now = Date.now();
+    const l = it.legs.find((x) => isTransit(x.mode) && now >= +new Date(x.from.scheduledDeparture || x.startTime) - 60e3
+      && now < +new Date(x.to.scheduledArrival || x.endTime) + Math.max(0, lateMs(x) || 0) + 2 * 60e3);
+    if (!l) return null;
+    if (distM(state.from, { lat: l.from.lat, lon: l.from.lon }) < 150) return null; // still at the stop
+    const rl = state.ride.get(liveKey(l));
+    if (rl?.state === 'gone') return null; // past your stop: you're off it
+    if (freshRide(rl) && distM(state.from, rl) > 1500) return null; // it went without you
+    return { it, l, rl };
+  }
+
+  function showOnBus() {
+    const r = onBus();
+    if (!r) return false;
+    const { it, l, rl } = r;
+    const live = rl?.state === 'coming';
+    const off = live ? rl.eta : +new Date(l.to.scheduledArrival || l.endTime) + Math.max(0, lateMs(l) || 0);
+    const m = Math.max(0, (off - Date.now()) / 60000);
+    const big = live ? (rl.stopsAway <= 1 ? 'Next' : `${rl.stopsAway}<small>stops</small>`) : m < 1 ? 'Now' : `${Math.ceil(m)}<small>min</small>`;
+    const start = +new Date(l.from.scheduledDeparture || l.startTime);
+    setHero(`You're on the ${legName(l)}`, big, `Get off at ${l.to.name}, about ${fmtTime(new Date(off))}`, (Date.now() - start) / Math.max(1, off - start), live ? rl.stopsAway <= 1 : m < 2, true);
+    $('homeBy').textContent = `Home by ${homeByText(outlook(it))}`;
+    if (live) drawStrip(rl.strip, legName(l), `Near ${rl.strip.near}`, 'Get off here');
+    return true;
   }
 
   /* ---------------- at the stop ---------------- */
@@ -500,6 +696,7 @@
     }
     const big = m <= 0.25 ? 'Due' : m < 10 ? `${Math.floor(m)}:${String(Math.floor((m % 1) * 60)).padStart(2, '0')}` : m < 60 ? `${Math.round(m)}<small>min</small>` : fmtTime(new Date(a.t));
     setHero(`At ${l.from.name}`, big, `${name} · ${detail}`, 1 - Math.max(0, m) / 15, m < 1, true);
+    if (a.src === 'live') drawStrip(a.ls.strip, name, awayText(a.ls), `Your stop, due ${fmtTime(new Date(a.t))}`);
     const then = more[0] ? ` · then ${legName(more[0].l)} ${fmtTime(new Date(more[0].a.t))}` : '';
     $('homeBy').textContent = `Home by ${homeByText(outlook(it))}${then}`;
     return true;
@@ -649,26 +846,49 @@
     return ls && ls.state === 'coming' && ls.shift ? ls.shift : 0;
   }
 
+  /** Each bus or train → how late (ms) it should get you to where you get off, for the step-by-step times. */
+  function legDelays(legs) {
+    const out = new Map();
+    let late = 0, prev = null;
+    for (const l of legs) {
+      if (!isTransit(l.mode)) continue;
+      const wait = prev ? Math.max(0, new Date(l.startTime) - new Date(prev.endTime) - walkBetween(legs, prev, l)) : 0;
+      late = lateMs(l) ?? Math.max(0, late - wait);
+      out.set(l, late);
+      prev = l;
+    }
+    return out;
+  }
+  const walkBetween = (legs, a, b) => legs.slice(legs.indexOf(a) + 1, legs.indexOf(b)).reduce((t, l) => t + (l.duration || 0) * 1000, 0);
   /* ---------------- connections ----------------
    * A late bus can miss the train (or bus) it connects with. Then the planned "home by" is wrong, so ask the
    * planner for the next way home from that stop.
    */
   const onward = new Map(); // `${itKey}|${missed leg's tripId}` → { arrive, at, busy, options: itineraries, soonest home first }
   /** Live delay of a bus in ms, or null. Kept once you're on board; a "best match" bus isn't sure enough. */
-  function legDelay(l) {
+  function legDelay(l, guesses = false) {
     if (l.cancelled) return { cancelled: true };
     const tr = trainNow(l);
     if (tr) return tr.cancelled ? { cancelled: true } : tr.delayMin == null ? null : { dep: tr.delayMin * 60e3, arr: tr.arrDelayMin * 60e3 };
     if (!isBusLeg(l)) return null;
     const ls = state.live.get(liveKey(l));
-    if (ls?.state === 'coming') return ls.guess ? null : ls.eta - ls.sched;
+    if (ls?.state === 'coming') return ls.guess && !guesses ? null : ls.eta - ls.sched;
     return lastDelay.get(liveKey(l)) ?? null;
+  }
+  /** The same as one number: how late (ms) at your get-off stop, best matches included. Null if unknown or cancelled. */
+  function lateMs(l) {
+    const d = legDelay(l, true), n = d?.arr ?? d?.dep ?? d;
+    return Number.isFinite(n) ? n : null;
   }
   const onwardKey = (it, missed) => `${itKey(it)}|${missed.leg.tripId}`;
   /** { end, missed, next, looking }: when you'll really be home. `end` is null if you miss a connection and no later one is known. */
   function outlook(it) {
     const o = HomeLive.journeyOutlook(it.legs, legDelay);
-    if (!o.missed) return o;
+    if (!o.missed) {
+      // A best-match bus is good enough to move the time, but not to say you'll miss a connection.
+      const g = HomeLive.journeyOutlook(it.legs, (l) => legDelay(l, true));
+      return g.missed ? o : g;
+    }
     const found = onward.get(onwardKey(it, o.missed));
     // Don't offer an answer that the bus has since become too late for.
     const next = found?.options.find((x) => +new Date(x.startTime) >= o.missed.arrive - 60e3 && !x.legs.some((l) => l.cancelled || trainNow(l)?.cancelled)) || null;
@@ -703,6 +923,7 @@
     for (const [k, v] of onward) if (Date.now() - v.at > 3600e3) onward.delete(k);
   }
 
+
   const profiles = new Map(); // tripId → Promise<profile>
   const lastDelay = new Map(); // leg key → last live delay in ms (used once you're on board)
   const lastFix = new Map();   // leg key → last matched BODS vehicle (kept through short feed gaps)
@@ -732,10 +953,15 @@
           seen.add(liveKey(l)); legs.push(l);
         }
       }
-      const jobs = (await Promise.allSettled(legs.map(async (l) => {
+      // The bus you're on is followed to where you get off.
+      const rides = (riding()?.legs || []).filter((l) => isBusLeg(l) && +new Date(l.from.scheduledDeparture || l.startTime) < now + 2 * 60e3
+        && now < +new Date(l.to.scheduledArrival || l.endTime) + Math.max(0, lateMs(l) || 0) + 5 * 60e3);
+      const jobs = (await Promise.allSettled([...legs.map((l) => ({ l })), ...rides.map((l) => ({ l, ride: true }))].map(async ({ l, ride }) => {
         const profile = await getProfile(l);
-        const boardIdx = HomeLive.boardingIndex(profile, l);
-        return { l, profile, boardIdx, box: HomeLive.searchBox(profile, boardIdx) };
+        let boardIdx = HomeLive.boardingIndex(profile, l);
+        if (ride) boardIdx = HomeLive.alightingIndex(profile, l, boardIdx);
+        if (boardIdx < 0) throw new Error('stop not found');
+        return { l, ride, profile, boardIdx, box: HomeLive.searchBox(profile, boardIdx) };
       }))).filter((r) => r.status === 'fulfilled').map((r) => r.value);
 
       // One request per route number when the boxes fit together; otherwise one per leg.
@@ -762,7 +988,18 @@
           const start = j.profile.stops[0].sched;
           const sched = j.profile.stops[j.boardIdx].sched;
           let v = vehicles && HomeLive.matchVehicle(vehicles, j.l, j.profile);
+          // A best match that's already past your stop tells you nothing about your bus.
+          if (v && !j.ride && (v.matchedBy === 'near' || v.matchedBy === 'guess') && HomeLive.liveStatus(j.profile, j.boardIdx, v).state === 'gone') v = null;
           if (v) lastFix.set(key, v);
+          if (j.ride) {
+            const board = j.profile.stops[HomeLive.boardingIndex(j.profile, j.l)];
+            let rl = v ? HomeLive.liveStatus(j.profile, j.boardIdx, v) : null;
+            if (!rl || rl.state === 'unknown') rl = HomeLive.keepLast(lastFix.get(key), j.profile, j.boardIdx);
+            if (rl?.guess) rl = null; // a best guess isn't good enough to say when to get off
+            if (rl?.state === 'coming') { rl.left = rl.along > board.dist + 40; rl.strip = HomeLive.stopStrip(j.profile, j.boardIdx, rl.along); lastDelay.set(key, rl.eta - sched); }
+            if (rl) state.ride.set(key, { ...rl, at: Date.now() }); else state.ride.delete(key);
+            continue;
+          }
           let st = v ? HomeLive.liveStatus(j.profile, j.boardIdx, v) : null;
           if (!st || st.state === 'unknown') {
             // Feed gap or proxy hiccup: keep the last fix for a few minutes rather than flicker.
@@ -775,9 +1012,10 @@
               continue;
             }
           }
-          if (st.state === 'coming') st.shift = HomeLive.leaveShift(st.eta, j.profile.stops[j.boardIdx].sched); // later if late, earlier if early, a minute in hand
-          if (st.state === 'coming' && !st.guess) lastDelay.set(key, st.delayMin * 60e3);
           st.sched = sched;
+          if (st.state === 'coming') st.strip = HomeLive.stopStrip(j.profile, j.boardIdx, st.along);
+          if (st.state === 'coming') st.shift = HomeLive.leaveShift(st.eta, j.profile.stops[j.boardIdx].sched); // later if late, earlier if early, a minute in hand
+          if (st.state === 'coming' && !st.guess) lastDelay.set(key, st.eta - sched);
           state.live.set(key, st);
         }
       }));
@@ -785,7 +1023,7 @@
       updateLiveUI();
       checkAlerts();
       syncPush();
-      const list = visible();
+      const list = listed();
       if (window.L && list[state.selected]) drawMap(list[state.selected], true);
     } finally { liveBusy = false; }
   }
@@ -865,6 +1103,11 @@
   }
 
   function updateLiveUI() {
+    if (TIMELINE) document.querySelectorAll('.card').forEach((el, i) => {
+      const it = shown[i], steps = el.querySelector('.steps'), row = el.querySelector('.js-row');
+      if (it && steps) steps.innerHTML = stepsHTML(it);
+      if (it && row) row.innerHTML = rowText(it);
+    });
     document.querySelectorAll('.card').forEach((card) => {
       const ls = state.live.get(card.dataset.bus);
       const chip = card.querySelector('.js-chip');
@@ -947,7 +1190,7 @@
   function watchedJourneys(list = visible()) {
     const out = [];
     if (list.length) {
-      const next = nextJourney(list);
+      const next = riding() && ridingNow.seen ? null : nextJourney(list); // on a bus: later ones don't matter
       out.push(...list.filter((it) => it === next || watched.has(itKey(it))));
     }
     // The journey you're on stays watched until you arrive, even after re-planning from the bus.
@@ -966,23 +1209,51 @@
     if (ridingNow && Date.now() > ridingNow.until) ridingNow = null;
     return ridingNow ? ridingNow.it : null;
   }
-  let waitingAt = null;   // { it, l } the bus you're standing at the stop for
+  let waitingAt = null;   // { it, l, at } the bus you're standing at the stop for, and when we last saw that
+  /** A live position recent enough to compare with where you are now. */
+  const freshRide = (rl) => rl?.state === 'coming' && !rl.stale && Date.now() - rl.at < 60e3;
+  /** With the bus: it has left your boarding stop, so have you, and its fresh live position is close to yours. */
+  function withBus() {
+    const it = riding();
+    if (!it || !state.from || state.from.source === 'manual') return false;
+    return it.legs.some((l) => {
+      const rl = isBusLeg(l) && state.ride.get(liveKey(l));
+      return rl && freshRide(rl) && rl.left && distM(state.from, rl) <= 500
+        && distM(state.from, { lat: l.from.lat, lon: l.from.lon }) > 150;
+    });
+  }
   function updateRiding(list) {
     const now = Date.now();
     // Best signal: you were at the stop for a bus, it's due or gone, and now you've moved away.
-    const here = riding() ? [] : departuresHere(list);
-    if (here.length) {
-      waitingAt = { it: here[0].it, l: here[0].l };
-    } else if (waitingAt && state.from) {
-      const stop = { lat: waitingAt.l.from.lat, lon: waitingAt.l.from.lon };
-      const dep = +new Date(waitingAt.l.from.scheduledDeparture || waitingAt.l.startTime);
-      if (distM(state.from, stop) > 150 && now >= dep - 60e3) {
-        if (now < +new Date(waitingAt.it.endTime) + 10 * 60e3 && (!ridingNow || itKey(ridingNow.it) !== itKey(waitingAt.it))) {
-          ridingNow = { it: waitingAt.it, until: (outlook(waitingAt.it).end || +new Date(waitingAt.it.endTime)) + 10 * 60e3, startedFrom: stop };
+    // (Being past your leave time only suggests you're on it, so keep looking until you've been seen at a stop.)
+    riding();
+    // Checked first: at the next stop along, the same bus shows up as one you could catch there.
+    if (waitingAt && state.from && !ridingNow?.seen) {
+      const { it, l } = waitingAt;
+      const stop = { lat: l.from.lat, lon: l.from.lon };
+      const live = state.live.get(liveKey(l));
+      if (distM(state.from, stop) > 150) {
+        const dep = live?.state === 'coming' && !live.stale ? live.eta : +new Date(l.from.scheduledDeparture || l.startTime);
+        if (now >= dep - 60e3 && now < +new Date(it.endTime) + 10 * 60e3) {
+          ridingNow = { it, until: (outlook(it).end || +new Date(it.endTime)) + 10 * 60e3, seen: true };
           syncPush();
         }
-        waitingAt = null;
+        waitingAt = null; // either way, you're not waiting there any more
       }
+    }
+    const here = ridingNow?.seen ? [] : departuresHere(list);
+    if (here.length) {
+      // As your bus pulls away, GPS can still say "at the stop" for a bit. Don't take that as waiting for the
+      // next one until two minutes have gone by.
+      const left = waitingAt && here[0].l.tripId !== waitingAt.l.tripId && now - waitingAt.at < 2 * 60e3
+        && (state.live.get(liveKey(waitingAt.l))?.state === 'gone' || arrivalAt(waitingAt.l).t <= now + 30e3);
+      if (!left) waitingAt = { it: here[0].it, l: here[0].l, at: now };
+    }
+    // Never saw you at the stop, but you've kept up with the bus for 40 seconds: you're on it.
+    if (ridingNow && !ridingNow.seen) {
+      if (!withBus()) ridingNow.near = 0;
+      else if (!ridingNow.near) ridingNow.near = now;
+      else if (now - ridingNow.near >= 40e3) { ridingNow.seen = true; waitingAt = null; }
     }
     // Fallback when we never saw you at the stop: the countdown moved past a journey, so assume you took it.
     const next = list.length ? nextJourney(list) : null;
@@ -994,6 +1265,8 @@
     lastNext = next && minsUntil(new Date(next.startTime)) > -0.5 ? next : lastNext;
   }
 
+  /** What we've alerted about is remembered per bus or train, so it isn't repeated when your nearest stop changes. */
+  const alertKey = (l) => HomeLive.tripKey(liveKey(l));
   function checkAlerts() {
     if (!alertPrefs.on || !HOME || atHome()) return;
     const list = visible();
@@ -1003,7 +1276,7 @@
       it.legs.forEach((l) => {
         if (!isTransit(l.mode)) return;
         if (+new Date(l.from.scheduledDeparture || l.startTime) < now - 2 * 60e3) return; // already on it
-        const tr = trainNow(l), pk = `${l.tripId}|${l.from.stopId}#plat`;
+        const tr = trainNow(l), pk = `${alertKey(l)}#plat`;
         if (tr?.platform && !tr.cancelled && alerted[pk]?.platform !== tr.platform) {
           const was = alerted[pk]?.platform;
           alerted[pk] = { type: 'platform', platform: tr.platform, at: now };
@@ -1011,7 +1284,7 @@
         }
         const cur = legNow(l);
         if (!cur) return;
-        const key = `${l.tripId}|${l.from.stopId}`;
+        const key = alertKey(l);
         const { alert, memory } = HomeLive.decideAlert(alerted[key] || null, cur, alertPrefs.min);
         if (memory) alerted[key] = { ...memory, at: now };
         if (alert) fireAlert(alert, l, cur, it, list);
@@ -1040,7 +1313,7 @@
       if (!info) continue;
       const { l } = info;
       if (busGone(it)) continue;
-      const key = `${l.tripId}|${l.from.stopId}#leave`;
+      const key = `${alertKey(l)}#leave`;
       if (alerted[key]) continue;
       if (distM(state.from, { lat: l.from.lat, lon: l.from.lon }) <= AT_STOP_M) continue; // already there
       // One reminder at a time: don't follow up with the next option a minute later, unless you tapped 🔔 on it.
@@ -1078,17 +1351,20 @@
         if (!isTransit(l.mode)) continue;
         const key = `${l.tripId}|${l.to.stopId}#off`;
         if (alerted[key]) continue;
+        const rl = it === r ? state.ride.get(liveKey(l)) : null;
+        const live = freshRide(rl) && onBus()?.l === l;
         const res = HomeLive.alightReminder({
           departAt: +new Date(l.from.scheduledDeparture || l.startTime),
           arriveAt: +new Date(l.to.scheduledArrival || l.endTime),
           delayMs: isBusLeg(l) ? lastDelay.get(liveKey(l)) || 0 : trainNow(l) ? (trainNow(l).arrDelayMin || 0) * 60e3 : (delayInfo(l.to, 'arrival') || 0) * 60e3,
+          stopsAway: live ? rl.stopsAway : undefined,
           distanceM: here ? distM(here, { lat: l.to.lat, lon: l.to.lon }) : undefined,
         }, now);
         if (!res.due) continue;
         alerted[key] = { type: 'alight', at: now };
         writeJSON(ALERTED_KEY, alerted);
         const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
-        const m = HomeLive.alertMessage('alight', 0, { name, stop: l.to.name, due: fmtTime(new Date(res.arrive)) });
+        const m = HomeLive.alertMessage('alight', 0, { name, stop: l.to.name, stopsAway: live ? rl.stopsAway : undefined, due: fmtTime(new Date(res.arrive)) });
         showBanner('alight', m.icon, m.title, m.body);
         if (!serverSends(l)) notify(m.title, m.body, key); // notifications are plain text: no emoji
         if (alertPrefs.sound) chime('leave');
@@ -1110,7 +1386,7 @@
     const msg = [m.icon, m.title, m.body];
     showBanner(type, ...msg);
     // With lock-screen alerts on, the server sends bus notifications; don't double up.
-    if (!serverSends(l)) notify(msg[1], msg[2], `${l.tripId}|${l.from.stopId}${type === 'platform' ? '#plat' : ''}`); // no emoji in notifications
+    if (!serverSends(l)) notify(msg[1], msg[2], `${alertKey(l)}${type === 'platform' ? '#plat' : ''}`); // no emoji in notifications
     if (alertPrefs.sound) chime(type === 'recovered' ? 'good' : 'bad');
     try { navigator.vibrate?.(type === 'recovered' ? 80 : [120, 60, 120]); } catch { /* ignore */ }
   }
@@ -1274,7 +1550,7 @@
             const profile = await getProfile(l);
             const boardIdx = HomeLive.boardingIndex(profile, l);
             const alightIdx = HomeLive.alightingIndex(profile, l, boardIdx);
-            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
+            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, directionId: l.directionId, headsign: l.headsign, ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
           } catch { /* skip this leg */ }
         }
       }
@@ -1303,6 +1579,7 @@
   /* ---------------- boot ---------------- */
   function boot() {
     paintSky();
+    $('setBtn')?.addEventListener('click', () => openSettings($('setPanel').hidden));
     $('refreshBtn').addEventListener('click', () => { state.from?.source === 'gps' ? startFromGps() : refresh(true); });
     $('changeFrom').addEventListener('click', () => { const f = $('fromForm'); !f.hidden && state.editing === 'from' ? (f.hidden = true) : openFromForm('from'); });
     $('changeHome').addEventListener('click', () => { const f = $('fromForm'); !f.hidden && state.editing === 'home' ? (f.hidden = true) : openFromForm('home'); });
@@ -1328,7 +1605,7 @@
     });
     document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
       document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
-      state.filter = t.dataset.filter; state.selected = 0; render();
+      state.filter = t.dataset.filter; state.selected = 0; state.pick = null; render();
     }));
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { paintSky(); state.from?.source === 'gps' ? startFromGps() : refresh(); } });
     setInterval(tick, 1000);
@@ -1365,5 +1642,5 @@
 
   boot();
   // The map library loads after everything else, so a slow one never holds up the countdown.
-  window.addEventListener('map-ready', () => { const list = visible(); drawMap(list[state.selected] || null); });
+  window.addEventListener('map-ready', () => { const list = listed(); drawMap(list[state.selected] || null); });
 })();

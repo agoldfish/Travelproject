@@ -86,7 +86,7 @@ export async function sendPush(subscription, message, vapid, { ttl = 600, urgenc
     Urgency: urgency,
   };
   if (topic) headers.Topic = topic.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
-  const res = await fetch(subscription.endpoint, { method: 'POST', headers, body });
+  const res = await fetch(subscription.endpoint, { method: 'POST', headers, body, signal: AbortSignal.timeout(8000) });
   let reason = '';
   if (!res.ok) { try { reason = (await res.text()).slice(0, 200); } catch { /* ignore */ } }
   return { ok: res.ok, status: res.status, gone: res.status === 404 || res.status === 410, reason };

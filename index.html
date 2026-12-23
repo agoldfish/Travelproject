@@ -26,7 +26,6 @@
     <div class="sky-inner">
       <div class="title-row">
         <h1>Home Time</h1>
-        <a href="compact/" class="view-switch" aria-label="Switch to the compact layout">Compact view</a>
         <button id="refreshBtn" class="icon-btn" aria-label="Refresh">⟳</button>
       </div>
       <div class="hero-row">
@@ -43,10 +42,17 @@
           <div class="home-by" id="homeBy"></div>
         </div>
       </div>
+      <div class="strip" id="strip" hidden></div>
     </div>
   </header>
 
   <main>
+    <section class="set-row">
+      <span class="route" id="routeLine"></span>
+      <button id="setBtn" class="set-btn" aria-expanded="false" aria-controls="setPanel">Change</button>
+      <button id="alertToggle" class="alert-toggle" aria-pressed="false">Alerts off</button>
+    </section>
+    <div id="setPanel" class="set-panel" hidden>
     <section class="from-bar">
       <span class="from-label">From</span>
       <span id="fromName" class="from-name">your location</span>
@@ -65,8 +71,7 @@
     </form>
 
     <section class="alert-bar">
-      <button id="alertToggle" class="alert-toggle" aria-pressed="false">Alerts off</button>
-      <label class="alert-min">delays of
+      <label class="alert-min">Alert me to delays of
         <select id="alertMin">
           <option value="1">1+ min</option>
           <option value="2">2+ min</option>
@@ -84,6 +89,8 @@
       <button class="tab" data-filter="bus" role="tab">Bus only</button>
       <button class="tab" data-filter="train" role="tab">With train</button>
     </nav>
+    <a href="compact/" class="link-btn plain-link">Switch to the plain view</a>
+    </div>
 
     <div id="alerts" class="alerts" aria-live="assertive"></div>
     <div id="status" class="status" role="status"></div>

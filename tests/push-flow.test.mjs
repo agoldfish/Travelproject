@@ -240,6 +240,27 @@ test('a watch list sent while the timer is running is kept', async () => {
   assert.deepEqual(subs[phone.sub.endpoint].legs.map((l) => l.key), ['new|stop20']);
 });
 
+test('the same bus from a different stop does not start its alerts again', async () => {
+  kv.data.clear(); pushed.length = 0; pushStatus = 201; delayMin = 5; simNow = null;
+  for (const stop of ['stop20', 'stop21', 'stop22']) {
+    await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: `same-bus|${stop}` }], min: 2 });
+    await runAlerts(env);
+  }
+  assert.equal(titles().length, 1);
+});
+
+test('if what was sent cannot be saved, nothing is sent (it would repeat every minute)', async () => {
+  kv.data.clear(); pushed.length = 0; pushStatus = 201; delayMin = 5; simNow = null;
+  await post('/push/subscribe', { subscription: phone.sub, legs: [{ ...leg, key: 'full|stop20' }], min: 2 });
+  const put = kv.put;
+  kv.put = async () => { throw new Error('daily limit reached'); };
+  for (let i = 0; i < 3; i++) await assert.rejects(runAlerts(env));
+  kv.put = put;
+  assert.equal(pushed.length, 0);
+  assert.equal((await runAlerts(env)).pushed, 1, 'sent once storage works again');
+  assert.equal((await runAlerts(env)).pushed, 0);
+});
+
 test('lock-screen notifications have no emoji', () => {
   const emoji = /\p{Extended_Pictographic}/u;
   assert.ok(everyPush.length >= 8, `checked ${everyPush.length} notifications`);

@@ -32,7 +32,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   Without the key `/trains` answers 501 and the app shows timetable times. `/health` → `liveTrains` says if the key works.
   Built from other projects' code and fake boards: not yet checked against the real service or real planner stop ids.
 - `vendor/`: Leaflet 1.9.4, hosted here and loaded last so a slow site can't hold up the app.
-- `tests/`: run `npm install` once, then `npm test`. There are 51 Node tests, with the real Y1 trip as a
+- `tests/`: run `npm install` once, then `npm test`. There are 59 Node tests, with the real Y1 trip as a
   fixture; encryption is cross-checked with Mozilla `http_ece`.
 
 ## Data quirks (already learned the hard way)
@@ -46,8 +46,15 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   - It returns some stale reports (13% over 5 min old in a Dec 2026 sample); the Worker drops anything over
     10 min old, and the app marks fixes over 3 min as stale and holds the last fix through gaps (`keepLast`).
   - Match buses by route number plus `OriginAimedDepartureTime`; when missing, `DatedVehicleJourneyRef` as HHMM.
-    Buses can leave both ends at the same time, so `directionFit` rejects ones going the other way (origin/destination
-    stop codes, then bearing). Written from the SIRI format; not yet checked against live First buses.
+  - **Direction matters.** Both ends of a route often start a bus at the same minute. BODS `DirectionRef`
+    outbound/inbound = planner `directionId` 0/1; `sameWay` refuses a mismatch unless the destinations agree.
+    If a bus sends no direction, `directionFit` works it out from its first/last stop codes, then its bearing.
+    Before that (50 min replay, 22 Dec 2026), 321 of 2,253 matches followed a bus going the other way.
+  - The planner's timetable can differ from the one being run (Christmas week: route 8 planned 17:18/17:30/17:42,
+    ran 17:23/17:36/17:49). `matchedBy: 'near'` then uses the closest same-way run within 7 min as a best match;
+    like `'guess'`, it never sets off alerts.
+  - Arrival error in that replay (up to 20 min ahead): 1.7 min on average for exact matches, 2.5 for best matches.
+    Letting a delay fade with distance helped half the buses and not the other half, so it isn't used.
 
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,
@@ -56,7 +63,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - A bus waiting at its first stop before its start time is correctly "on time". Choose test times and
   destinations where buses are already mid-route.
 
-## Status (2 Dec 2026)
+## Status (22 Dec 2026)
 - Done and live: journey planner UI, live bus tracking, "at the stop" view, alerts (delays, time to leave,
   get off soon) in the app and as lock-screen Web Push via the Worker, Live Activity bridge for the iOS app,
   compact journey cards.
@@ -79,6 +86,18 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - Verified 29 Nov 2026: a real test alert reached the owner's iPhone (home-screen app, Web Push via the Worker).
   If alerts break, check `/health` first: `pushKeys` must be "ok" (it caught a truncated private key once).
   After changing VAPID keys, the phone must turn Delay alerts off and on to re-subscribe.
+- Full view (22 Dec 2026, owner approved the mockup): bus strip in the header (`stopStrip`), the open journey as
+  timed steps with old times crossed out, others as one-line rows, settings behind "Change". `TIMELINE` in
+  `app.js` is true for the full view only; `/compact/` keeps ribbon cards. `openIndex` keeps the open card on
+  the journey the header is about unless you tapped another.
+- "On the bus" is confirmed (`ridingNow.seen`) by leaving the stop you were seen at once your bus was due, or by
+  moving with the bus's live position for 40 s. Only then does the header say "You're on the …" (`onBus`), and
+  `state.ride` follows the bus to your get-off stop.
+- Home by comes from `outlook`; if a connection is missed, the open card's steps continue with the next way home.
+- Repeating alerts (owner's report, 23 Dec 2026): alerts were remembered per bus *and stop*, so re-planning on the move
+  started them again, and a wobbling delay sent late/back on time/late. Now remembered per bus (`tripKey`), with one
+  "early" and one "back on time" each (`decideAlert`). The Worker saves alert memory before sending, and sends nothing
+  if the save fails. Two sessions had changed the same code that day: fetch `main` before starting work.
 - The native iOS app (Live Activity) is in `agoldfish/iOS-thing` (`home-time-live-activity/`): Phase 1 code is
   written but has never been compiled (no Mac reachable from cloud sessions). PR #2 there is open.
 

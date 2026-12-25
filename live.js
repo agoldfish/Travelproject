@@ -37,13 +37,15 @@
     return (lat, lon) => [lon * kx, lat * M_PER_DEG_LAT];
   }
 
+  const length = (x, y) => Math.sqrt(x * x + y * y); // Math.hypot is many times slower, and this runs thousands of times a check
+
   /** Nearest point on segment AB to P, in projected metres. */
   function onSegment(p, a, b) {
     const dx = b[0] - a[0], dy = b[1] - a[1];
     const len2 = dx * dx + dy * dy;
     const t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
     const x = a[0] + t * dx, y = a[1] + t * dy;
-    return { t, off: Math.hypot(p[0] - x, p[1] - y) };
+    return { t, off: length(p[0] - x, p[1] - y) };
   }
 
   const ms = (s) => (s ? Date.parse(s) : NaN);
@@ -68,7 +70,7 @@
     const proj = projector(pts[0][0]);
     const xy = pts.map(([la, lo]) => proj(la, lo));
     const cum = [0];
-    for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
+    for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + length(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
 
     const stops = [];
     let seg = 0;

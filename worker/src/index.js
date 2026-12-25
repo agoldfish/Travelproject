@@ -35,7 +35,7 @@ import { crsFor } from './stations.js';
 import { sendPush, checkVapid } from './webpush.js';
 import { putSpread, getSpread, spreadHealth, SPREAD_KV } from './spread.js';
 
-export const WORKER_VERSION = '2026-12-25c'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-25d'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const TRAIN_CACHE_SECONDS = 30;
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
@@ -332,7 +332,8 @@ async function leaveTimeFor(leg, { sched, eta, match, route }, learnt, now) {
   return { ...plan, why: HomeOdds.leaveWhy(plan, plain, now) };
 }
 
-const fmt = (t) => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }).format(new Date(t));
+const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }); // slow to create, so made once
+const fmt = (t) => clock.format(new Date(t));
 
 /** Check every watched bus and push alerts. Returns a summary (used by tests and logs). */
 export async function runAlerts(env, now = Date.now()) {
@@ -392,16 +393,30 @@ export async function runAlerts(env, now = Date.now()) {
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(j);
   }
-  const requests = [];
+  const byLine = [];
   for (const [line, js] of groups) {
     const u = HomeLive.unionBox(js.map((j) => j.box));
-    if (u[1] - u[0] <= MAX_SPAN_DEG && u[3] - u[2] <= MAX_SPAN_DEG) requests.push({ line, box: u, js });
-    else for (const j of js) requests.push({ line, box: j.box, js: [j] });
+    if (u[1] - u[0] <= MAX_SPAN_DEG && u[3] - u[2] <= MAX_SPAN_DEG) byLine.push({ lines: [line], box: u, js });
+    else for (const j of js) byLine.push({ lines: [line], box: j.box, js: [j] });
+  }
+  // BODS sends every route's buses in a box, so ask once for routes that cover much the same ground:
+  // reading its answer is most of a run's processor time.
+  const area = (b) => (b[1] - b[0]) * (b[3] - b[2]);
+  const requests = [];
+  for (const r of byLine) {
+    const same = requests.find((q) => {
+      const u = HomeLive.unionBox([q.box, r.box]);
+      return u[1] - u[0] <= MAX_SPAN_DEG && u[3] - u[2] <= MAX_SPAN_DEG && area(u) < area(q.box) + area(r.box);
+    });
+    if (!same) { requests.push(r); continue; }
+    same.box = HomeLive.unionBox([same.box, r.box]);
+    same.lines = [...new Set([...same.lines, ...r.lines])];
+    same.js.push(...r.js);
   }
 
-  // Ask for every route at once, so a slow answer for one doesn't hold up the others' alerts.
+  // Ask for everything at once, so a slow answer for one doesn't hold up the others' alerts.
   summary.requests = requests.length;
-  const answers = await Promise.all(requests.map((r) => fetchVehicles(env.BODS_API_KEY, r.line, r.box).catch(() => null))); // null: leave reminders still work on the timetable
+  const answers = await Promise.all(requests.map((r) => fetchVehicles(env.BODS_API_KEY, r.lines, r.box).catch(() => null))); // null: leave reminders still work on the timetable
   for (const [i, r] of requests.entries()) {
     const vehicles = answers[i];
     for (const j of r.js) {

@@ -137,3 +137,26 @@ test('a best match may be the wrong bus, so it never puts "time to leave" off', 
   assert.equal(await go({}), 8);
   assert.equal(await go({ walkSec: 120, gapMin: 8 }), 8);
 });
+
+test('routes over the same ground share one BODS download, and each still gets its own bus', async () => {
+  const kv = new Map(), asked = [], out = [];
+  const env = { BODS_API_KEY: 'k', VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey, VAPID_SUBJECT: 'mailto:alerts@example.com', SUBS: { get: async (k) => JSON.parse(kv.get(k) ?? 'null'), put: async (k, v) => void kv.set(k, v) } };
+  const runs = [new Run('A', T, { line: 'Y1', delay: 4 }), new Run('B', T, { line: '76', delay: 5 })];
+  const north = busLeg(runs[0], { key: 'C|S10', line: '6' }); // the same road, 100 km further north
+  for (const p of north.profile.pts) p[0] += 0.9;
+  for (const s of north.profile.stops) s.lat += 0.9;
+  kv.set('subs', JSON.stringify({ [phone.sub.endpoint]: { ...phone.sub, min: 2, updatedAt: T, legs: [...runs.map((r) => busLeg(r, { line: r.line, name: r.line })), north] } }));
+  const now = T + 6 * MIN;
+  globalThis.fetch = async (url, o = {}) => {
+    if (!String(url).includes('bus-data')) { out.push(JSON.parse(decrypt(o.body, phone)).title); return new Response('', { status: 201 }); }
+    asked.push(String(url));
+    return new Response(runs.map((r) => { const v = r.vehicle(now); return `<VehicleActivity><RecordedAtTime>${v.recordedAt}</RecordedAtTime><LineRef>${v.line}</LineRef><DirectionRef>outbound</DirectionRef><OriginAimedDepartureTime>${v.originAimedDeparture}</OriginAimedDepartureTime><Longitude>${v.lon}</Longitude><Latitude>${v.lat}</Latitude><VehicleRef>${r.id}</VehicleRef></VehicleActivity>`; }).join(''));
+  };
+  const realNow = Date.now;
+  Date.now = () => now;
+  const r = await runAlerts(env, now).finally(() => { Date.now = realNow; });
+  assert.equal(r.tracked, 3);
+  assert.equal(asked.length, 2, 'one for the two routes together, one for the far one');
+  assert.ok(out.some((t) => /Y1/.test(t) && /4 min/.test(t)), out.join());
+  assert.ok(out.some((t) => /76/.test(t) && /5 min/.test(t)), out.join());
+});

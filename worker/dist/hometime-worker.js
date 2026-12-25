@@ -421,6 +421,7 @@ var require_live = __commonJS({
         if (was === "cancelled" || was === "gone") return { alert: null, memory: prev };
         const d = cur.delay;
         const quiet = { alert: null, memory: prev };
+        if (cur.state === "delayed") return prev?.delayed ? quiet : { alert: "delayed", memory: { ...prev, type: was === "late" ? "late" : "delayed", delayed: true } };
         if (!Number.isFinite(d)) return quiet;
         const tell = (alert, type, more) => ({ alert, memory: { ...prev, type, delay: d, ...more } });
         if (d >= min) {
@@ -428,7 +429,7 @@ var require_live = __commonJS({
           return d >= prev.delay + Math.max(2, Math.ceil(prev.delay / 2)) ? tell("later", "late") : quiet;
         }
         if (d <= -min) return was === "early" || prev?.early ? quiet : tell("early", "early", { early: true });
-        if ((was === "late" || was === "early") && !prev.recovered && Math.abs(d) <= Math.min(1, Math.max(0, min - 2))) return tell("recovered", "ontime", { recovered: true });
+        if ((was === "late" || was === "early" || was === "delayed") && !prev.recovered && Math.abs(d) <= Math.min(1, Math.max(0, min - 2))) return tell("recovered", "ontime", { recovered: true });
         return quiet;
       }
       function alertMessage(type, delay, info) {
@@ -440,6 +441,8 @@ var require_live = __commonJS({
             return { icon: "\u{1F422}", title: `${t} is ${delay} min late`, body: `Now due at ${info.stop} at ${info.due}.${leave}` };
           case "later":
             return { icon: "\u{1F40C}", title: `${t} is now ${delay} min late`, body: `Now due at ${info.stop} at ${info.due}.${leave}` };
+          case "delayed":
+            return { icon: "\u{1F422}", title: `${t} is delayed`, body: `No new time given yet. It was due from ${info.stop}.` };
           case "early":
             return { icon: "\u26A1", title: `${t} is ${-delay} min early!`, body: `Now due at ${info.stop} at ${info.due}. Don't miss it!` };
           case "recovered":
@@ -500,7 +503,7 @@ var require_live = __commonJS({
         const s = clock(sched), e = clock(expected);
         return s == null || e == null ? null : clockDiff(s, e);
       }
-      function trainStatus(trains, { sched, arrive }) {
+      function trainStatus(trains, { sched, arrive }, now = Date.now()) {
         const dep = ukMinutes(sched), arr = ukMinutes(arrive);
         const same = (trains || []).filter((x) => clock(x.std) === dep);
         const off = (x) => {
@@ -510,13 +513,15 @@ var require_live = __commonJS({
         const t = same.sort((a, b) => off(a) - off(b))[0];
         if (!t) return null;
         const delayMin = t.cancelled ? null : boardDelay(t.std, t.etd);
+        const delayed = !t.cancelled && /^delayed$/i.test(t.etd || "");
         return {
           state: "train",
           sched,
           delayMin,
           arrDelayMin: t.cancelled ? null : boardDelay(t.sta, t.eta) ?? delayMin,
           eta: sched + (delayMin || 0) * 6e4,
-          delayed: !t.cancelled && /^delayed$/i.test(t.etd || ""),
+          delayed,
+          ...delayed && { atLeast: Math.max(0, Math.ceil((now - sched) / 6e4)) },
           cancelled: !!t.cancelled,
           reason: t.reason || null,
           platform: t.platform || null
@@ -1250,7 +1255,7 @@ async function checkTrains(env, jobs, queue, now, summary) {
       summary.requests++;
       boards.set(pair, fetchTrains(env, leg.from, leg.to).catch(() => null));
     }
-    const st = import_live.default.trainStatus(await boards.get(pair), leg);
+    const st = import_live.default.trainStatus(await boards.get(pair), leg, now);
     const send = (type, delay, info, tag2 = trip) => {
       const m = import_live.default.alertMessage(type, delay, { name: leg.name, at: leg.at, stop: leg.stop, walkMin: leg.walkMin, ...info });
       queue(j.sub.endpoint, { title: m.title, body: m.body, tag: tag2, type });
@@ -1262,7 +1267,8 @@ async function checkTrains(env, jobs, queue, now, summary) {
       j.mine.lastLeave = now;
       send("leave", 0, {}, `${trip}#leave`);
     }
-    if (st && !st.cancelled && Number.isFinite(st.arrDelayMin) && st.arrDelayMin !== j.mine.mem[`${trip}#arr`]?.delay) remember(j, `${trip}#arr`, { delay: st.arrDelayMin });
+    const arrives = st && !st.cancelled ? st.arrDelayMin ?? st.atLeast : null;
+    if (Number.isFinite(arrives) && arrives !== j.mine.mem[`${trip}#arr`]?.delay) remember(j, `${trip}#arr`, { delay: arrives });
     const arrDelay = j.mine.mem[`${trip}#arr`]?.delay || 0;
     const known = j.mine.mem[trip];
     if (!j.mine.mem[`${offKey(leg)}`] && known?.type !== "cancelled") {
@@ -1279,7 +1285,7 @@ async function checkTrains(env, jobs, queue, now, summary) {
       if (plat) send("platform", 0, { platform: st.platform, was: plat }, `${trip}#plat`);
     }
     const prev = known || null;
-    const { alert, memory } = import_live.default.decideAlert(prev, st.cancelled ? { state: "cancelled" } : { state: "live", delay: st.delayMin }, j.sub.min);
+    const { alert, memory } = import_live.default.decideAlert(prev, { state: st.cancelled ? "cancelled" : st.delayed ? "delayed" : "live", delay: st.delayMin }, j.sub.min);
     if (memory !== prev) remember(j, trip, memory);
     if (alert) send(alert, st.delayMin, { due: fmt(st.eta) });
   }

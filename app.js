@@ -895,7 +895,7 @@
   function legDelay(l, guesses = false) {
     if (l.cancelled) return { cancelled: true };
     const tr = trainNow(l);
-    if (tr) return tr.cancelled ? { cancelled: true } : tr.delayMin == null ? null : { dep: tr.delayMin * 60e3, arr: tr.arrDelayMin * 60e3 };
+    if (tr) return tr.cancelled ? { cancelled: true } : tr.arrDelayMin == null ? null : { dep: tr.delayMin == null ? null : tr.delayMin * 60e3, arr: tr.arrDelayMin * 60e3 };
     if (!isBusLeg(l)) return null;
     const ls = state.ride.has(liveKey(l)) ? null : state.live.get(liveKey(l)); // on board, its status at your stop is out of date
     if (ls?.state === 'coming') return ls.guess && !guesses ? null : ls.eta - ls.sched;
@@ -907,18 +907,21 @@
     return Number.isFinite(n) ? n : null;
   }
   const onwardKey = (it, missed) => `${itKey(it)}|${missed.leg.tripId}`;
-  /** { end, missed, next, looking }: when you'll really be home. `end` is null if you miss a connection and no later one is known. */
+  /** A train that's "Delayed" with no time given, so nobody knows when it gets in. */
+  const noTime = (legs) => legs.some((l) => { const t = trainNow(l); return t?.delayed && t.arrDelayMin == null; });
+  /** { end, missed, next, looking }: when you'll really be home. `end` is null if that isn't known: you miss a connection and there's no later one, or a train is delayed with no time given. */
   function outlook(it) {
     const o = HomeLive.journeyOutlook(it.legs, legDelay);
     if (!o.missed) {
       // A best-match bus is good enough to move the time, but not to say you'll miss a connection.
       const g = HomeLive.journeyOutlook(it.legs, (l) => legDelay(l, true));
-      return g.missed ? o : g;
+      const best = g.missed ? o : g;
+      return noTime(it.legs) ? { ...best, end: null } : best;
     }
     const found = onward.get(onwardKey(it, o.missed));
     // Don't offer an answer that the bus has since become too late for.
     const next = found?.options.find((x) => +new Date(x.startTime) >= o.missed.arrive - 60e3 && !x.legs.some((l) => l.cancelled || trainNow(l)?.cancelled)) || null;
-    return { ...o, next, looking: !next && !!o.missed.from && (!found || found.busy), end: next ? +new Date(next.endTime) : null };
+    return { ...o, next, looking: !next && !!o.missed.from && (!found || found.busy), end: next && !noTime(next.legs) ? +new Date(next.endTime) : null };
   }
   const homeByText = (o) => (o.end ? fmtTime(new Date(o.end)) : '–');
   const legLabel = (l) => `${fmtTime(new Date(l.from.scheduledDeparture || l.startTime))} ${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
@@ -928,7 +931,7 @@
     if (o.looking) return `${lost} Looking for the next one…`;
     if (!o.next) return `${lost} No later connection found.`;
     const l = o.next.legs.find((x) => isTransit(x.mode));
-    return `${lost} ${l ? `Next: ${legLabel(l)} from ${l.from.name}${trainNow(l)?.platform || l.from.track ? `, plat ${trainNow(l)?.platform || l.from.track}` : ''}` : 'Walk from there'}, home by ${fmtTime(new Date(o.end))}.`;
+    return `${lost} ${l ? `Next: ${legLabel(l)} from ${l.from.name}${trainNow(l)?.platform || l.from.track ? `, plat ${trainNow(l)?.platform || l.from.track}` : ''}` : 'Walk from there'}, home by ${homeByText(o)}.`;
   }
   /** The journeys you could take, and the one you're on: its connections still matter. */
   function withRide() {
@@ -1202,6 +1205,7 @@
   function legNow(l) {
     const tr = trainNow(l);
     if (l.cancelled || tr?.cancelled) return { state: 'cancelled' };
+    if (tr?.delayed) return { state: 'delayed' };
     if (tr) return Number.isFinite(tr.delayMin) ? { state: 'live', delay: tr.delayMin, eta: tr.eta } : null;
     const sched = +new Date(l.from.scheduledDeparture || l.startTime);
     if (isBusLeg(l)) {
@@ -1389,7 +1393,7 @@
         const res = HomeLive.alightReminder({
           departAt: +new Date(l.from.scheduledDeparture || l.startTime),
           arriveAt: +new Date(l.to.scheduledArrival || l.endTime),
-          delayMs: isBusLeg(l) ? lastDelay.get(liveKey(l)) || 0 : trainNow(l) ? (trainNow(l).arrDelayMin || 0) * 60e3 : (delayInfo(l.to, 'arrival') || 0) * 60e3,
+          delayMs: isBusLeg(l) ? lastDelay.get(liveKey(l)) || 0 : trainNow(l) ? (trainNow(l).arrDelayMin ?? trainNow(l).atLeast ?? 0) * 60e3 : (delayInfo(l.to, 'arrival') || 0) * 60e3,
           stopsAway: live ? rl.stopsAway : undefined,
           distanceM: here ? distM(here, { lat: l.to.lat, lon: l.to.lon }) : undefined,
         }, now);

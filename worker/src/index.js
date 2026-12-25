@@ -472,7 +472,7 @@ async function checkTrains(env, jobs, queue, now, summary) {
       summary.requests++;
       boards.set(pair, fetchTrains(env, leg.from, leg.to).catch(() => null)); // reminders still work on the timetable
     }
-    const st = HomeLive.trainStatus(await boards.get(pair), leg);
+    const st = HomeLive.trainStatus(await boards.get(pair), leg, now);
     const send = (type, delay, info, tag = trip) => {
       const m = HomeLive.alertMessage(type, delay, { name: leg.name, at: leg.at, stop: leg.stop, walkMin: leg.walkMin, ...info });
       queue(j.sub.endpoint, { title: m.title, body: m.body, tag, type });
@@ -487,7 +487,8 @@ async function checkTrains(env, jobs, queue, now, summary) {
       send('leave', 0, {}, `${trip}#leave`);
     }
 
-    if (st && !st.cancelled && Number.isFinite(st.arrDelayMin) && st.arrDelayMin !== j.mine.mem[`${trip}#arr`]?.delay) remember(j, `${trip}#arr`, { delay: st.arrDelayMin });
+    const arrives = st && !st.cancelled ? st.arrDelayMin ?? st.atLeast : null; // "Delayed" with no time: at least as late as it is now
+    if (Number.isFinite(arrives) && arrives !== j.mine.mem[`${trip}#arr`]?.delay) remember(j, `${trip}#arr`, { delay: arrives });
     const arrDelay = j.mine.mem[`${trip}#arr`]?.delay || 0;
     const known = j.mine.mem[trip];
     if (!j.mine.mem[`${offKey(leg)}`] && known?.type !== 'cancelled') {
@@ -505,7 +506,7 @@ async function checkTrains(env, jobs, queue, now, summary) {
       if (plat) send('platform', 0, { platform: st.platform, was: plat }, `${trip}#plat`);
     }
     const prev = known || null;
-    const { alert, memory } = HomeLive.decideAlert(prev, st.cancelled ? { state: 'cancelled' } : { state: 'live', delay: st.delayMin }, j.sub.min);
+    const { alert, memory } = HomeLive.decideAlert(prev, { state: st.cancelled ? 'cancelled' : st.delayed ? 'delayed' : 'live', delay: st.delayMin }, j.sub.min);
     if (memory !== prev) remember(j, trip, memory);
     if (alert) send(alert, st.delayMin, { due: fmt(st.eta) });
   }

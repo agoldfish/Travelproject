@@ -142,3 +142,15 @@ onPhone('a cancelled fast train does not hide a slower one you could still catch
   const p = await open({ runs: [], plan: plannerWith(slow, fast) }, { pos: at(20) });
   assert.match(await p.hero(), /At Bristol Temple Meads .*Home by 17:44/);
 });
+
+onPhone('a train "Delayed" with no time: one alert, and no made-up "home by"', async (open) => {
+  let etd = 'Delayed';
+  const j = journey(train('t1', T + 10 * MIN, T + 22 * MIN), walk(T + 22 * MIN, T + 26 * MIN, END));
+  const p = await open({ runs: [], plan: plannerWith(j), trains: () => [{ std: '17:10', etd, sta: '17:22', eta: etd, platform: '4', cancelled: false }] }, { pos: at(20) });
+  await p.go(MIN);
+  assert.match(await p.hero(), /delayed, no time given yet \| Home by –$/);
+  assert.equal((await p.banners()).filter((x) => /17:10 GWR train is delayed/.test(x)).length, 1);
+  etd = 'On time';
+  await p.go(MIN);
+  assert.match(await p.hero(), /Home by 17:26$/);
+});

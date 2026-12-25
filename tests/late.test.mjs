@@ -80,3 +80,12 @@ test('no "time to leave" for a cancelled train, even when National Rail then sto
   const cancelled = service('Cancelled', 'Cancelled', { isCancelled: true });
   assert.deepEqual(await evening({ legs: [trainLeg], from: 5, to: 40, board: (n) => (n >= T + 10 * MIN && n < T + 12 * MIN ? null : cancelled) }), ['+5 17:20 GWR train is cancelled']);
 });
+
+test('a train that is "Delayed" with no time: said once, then "get off soon" only after it could have got there', async () => {
+  // Shown as delayed from 17:05; leaves at 17:35 (15 late) and drops off the board; due 17:32, so in at 17:47.
+  const seq = (n) => { const m = (n - T) / MIN; return m < 5 ? service('On time') : m < 35 ? service('Delayed') : []; };
+  assert.deepEqual(await evening({ legs: [{ ...trainLeg, leaveAt: null }], from: 0, to: 70, board: seq }), ['+5 17:20 GWR train is delayed', '+44 Get off soon: Bristol Parkway']);
+  // A time turns up, then goes again: the new time is worth saying, "delayed" isn't said twice.
+  const told = (n) => { const m = (n - T) / MIN; return service(m < 5 || m > 8 ? 'Delayed' : '17:32', m < 5 || m > 8 ? 'Delayed' : '17:44'); };
+  assert.deepEqual(await evening({ legs: [{ ...trainLeg, leaveAt: null }], from: 0, to: 15, board: told }), ['+0 17:20 GWR train is delayed', '+5 17:20 GWR train is 12 min late']);
+});

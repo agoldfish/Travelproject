@@ -483,7 +483,7 @@
   /**
    * Should this change in a leg's status raise an alert?
    *   prev: what we last alerted about ({ type, delay }) or null
-   *   cur:  { state: 'live' | 'gone' | 'cancelled', delay (minutes, + is late) }
+   *   cur:  { state: 'live' | 'gone' | 'cancelled' | 'delayed', delay (minutes, + is late) }; 'delayed' is late with no time given
    *   min:  alert threshold in minutes
    * Returns { alert: type | null, memory } — memory is what to remember for next time.
    * Hysteresis stops a bus hovering around the threshold from alerting over and over.
@@ -495,6 +495,8 @@
     if (was === 'cancelled' || was === 'gone') return { alert: null, memory: prev };
     const d = cur.delay;
     const quiet = { alert: null, memory: prev };
+    // Said once. If you'd already been told how late it was, keep that for judging what comes next.
+    if (cur.state === 'delayed') return prev?.delayed ? quiet : { alert: 'delayed', memory: { ...prev, type: was === 'late' ? 'late' : 'delayed', delayed: true } };
     if (!Number.isFinite(d)) return quiet;
     const tell = (alert, type, more) => ({ alert, memory: { ...prev, type, delay: d, ...more } });
     // Live delays wobble, so each bus gets one "early" and one "back on time". Once you've had either, it takes
@@ -505,7 +507,7 @@
       return d >= prev.delay + Math.max(2, Math.ceil(prev.delay / 2)) ? tell('later', 'late') : quiet;
     }
     if (d <= -min) return was === 'early' || prev?.early ? quiet : tell('early', 'early', { early: true });
-    if ((was === 'late' || was === 'early') && !prev.recovered && Math.abs(d) <= Math.min(1, Math.max(0, min - 2))) return tell('recovered', 'ontime', { recovered: true });
+    if ((was === 'late' || was === 'early' || was === 'delayed') && !prev.recovered && Math.abs(d) <= Math.min(1, Math.max(0, min - 2))) return tell('recovered', 'ontime', { recovered: true });
     return quiet;
   }
 
@@ -520,6 +522,7 @@
     switch (type) {
       case 'late': return { icon: '🐢', title: `${t} is ${delay} min late`, body: `Now due at ${info.stop} at ${info.due}.${leave}` };
       case 'later': return { icon: '🐌', title: `${t} is now ${delay} min late`, body: `Now due at ${info.stop} at ${info.due}.${leave}` };
+      case 'delayed': return { icon: '🐢', title: `${t} is delayed`, body: `No new time given yet. It was due from ${info.stop}.` };
       case 'early': return { icon: '⚡', title: `${t} is ${-delay} min early!`, body: `Now due at ${info.stop} at ${info.due}. Don't miss it!` };
       case 'recovered': return { icon: '✅', title: `${t} is back on time`, body: `Due at ${info.stop} at ${info.due || info.at}.` };
       case 'gone': return { icon: '😬', title: `${t} has already left ${info.stop}`, body: `It left early.${alt}` };
@@ -610,9 +613,9 @@
    * Your train's live status from a station's departures (the Worker's /trains), or null if it isn't listed.
    * leg: { sched, arrive } timetabled departure and arrival (ms).
    * Returns { state: 'train', sched, delayMin, arrDelayMin, eta, delayed, cancelled, reason, platform }. `delayed` means
-   * National Rail says it's late but not by how much.
+   * National Rail says it's late but not by how much; then `atLeast` is how many minutes late it must be by now.
    */
-  function trainStatus(trains, { sched, arrive }) {
+  function trainStatus(trains, { sched, arrive }, now = Date.now()) {
     const dep = ukMinutes(sched), arr = ukMinutes(arrive);
     const same = (trains || []).filter((x) => clock(x.std) === dep);
     // Two trains can leave at the same minute: take the one that gets to your station nearest the planned time.
@@ -620,9 +623,10 @@
     const t = same.sort((a, b) => off(a) - off(b))[0];
     if (!t) return null;
     const delayMin = t.cancelled ? null : boardDelay(t.std, t.etd);
+    const delayed = !t.cancelled && /^delayed$/i.test(t.etd || '');
     return {
       state: 'train', sched, delayMin, arrDelayMin: t.cancelled ? null : boardDelay(t.sta, t.eta) ?? delayMin,
-      eta: sched + (delayMin || 0) * 60e3, delayed: !t.cancelled && /^delayed$/i.test(t.etd || ''),
+      eta: sched + (delayMin || 0) * 60e3, delayed, ...(delayed && { atLeast: Math.max(0, Math.ceil((now - sched) / 60e3)) }),
       cancelled: !!t.cancelled, reason: t.reason || null, platform: t.platform || null,
     };
   }

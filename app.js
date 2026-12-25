@@ -159,6 +159,8 @@
       watchGps();
       nameFor(p).then((n) => { if (state.from === p) { p.name = n; $('fromName').textContent = n; } });
     } catch (e) {
+      // Often just the phone waking up: where you were a moment ago beats a place you once typed.
+      if (state.from && state.from.source !== 'manual') { watchGps(); refresh(true); return; }
       const saved = store.get();
       if (saved) { setFrom(saved); status(`${e.message} — using ${saved.name}`); }
       else if (!HOME) { promptForHome(); status(e.message + '. Search for home below.', true); }

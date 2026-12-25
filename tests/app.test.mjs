@@ -205,3 +205,14 @@ onPhone('getting on a very late bus, after the whole journey should have been ov
   assert.match(await p.hero(), /You're on the Y1/);
   assert.ok(p.watching().includes('A'));
 });
+
+onPhone('waking up without GPS keeps your last position, not an old typed place, and goes on following you', async (open) => {
+  const a = new Run('A', T + 5 * MIN);
+  const p = await open({ runs: [a], plan: plannerWith(fromStop(a)) }, { storage: { 'hometime.from': { lat: 51.3813, lon: -2.3570, name: 'Bath Abbey', source: 'manual' } } });
+  await p.js(() => { navigator.geolocation.getCurrentPosition = (ok, no) => setTimeout(() => no({ code: 3 }), 10); document.dispatchEvent(new Event('visibilitychange')); });
+  await p.go(MIN);
+  assert.equal(await p.text('#fromName'), 'near Test Road');
+  assert.deepEqual(p.sim.plans.at(-1).from, at(10));
+  await p.move(at(11)); await p.go(5e3);
+  assert.deepEqual(p.sim.plans.at(-1).from, at(11));
+});

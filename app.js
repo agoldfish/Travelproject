@@ -735,7 +735,7 @@
       x, eta: x.a.t, home: outlook(x.it).end, match: x.a.ls ? (x.a.ls.guess ? 'near' : 'exact') : 'timetable',
       live: x.a.src === 'live' && !tightChange(x.it), stale: !!x.a.ls?.stale, held: !!x.a.ls?.held,
       // Only `false` counts as knowing there's another way home after it.
-      last: !others.some((o) => o !== x.it && !busGone(o) && outlook(o).end && +new Date(o.startTime) >= x.a.t),
+      last: !others.some((o) => !busGone(o) && outlook(o).end && plainLeave(o) >= x.a.t && o.legs.find((y) => isTransit(y.mode))?.tripId !== x.l.tripId), // another journey on this same bus is no help
     })).filter((o) => o.home);
     const adv = HomeOdds.boardingAdvice(options), name = (o) => legName(o.x.l);
     if (adv.action === 'let-go') {
@@ -868,17 +868,18 @@
    * HomeOdds.leaveTime does the sum, here and in the Worker. This finds what it needs and keeps the answer steady.
    */
   const steady = new Map(); // itKey → { at, gap } as last shown, and when we first had one (since)
-  /** Minutes from this journey's bus to the next one you could take instead if you missed it, or null if none is known. */
+  /** How many minutes later you'd be home if you missed this journey's bus and took the best one after it, or null if that isn't known. */
   function gapAfter(it, l) {
-    const t = arrivalAt(l).t;
+    const t = arrivalAt(l).t, home = outlook(it).end;
+    if (!home) return null;
     let best = Infinity;
     for (const other of state.all) {
       const b = other.legs.find((x) => isTransit(x.mode));
-      if (!b || b.tripId === l.tripId || !inFilter(other) || busGone(other) || !outlook(other).end) continue;
-      const wait = arrivalAt(b).t - t;
-      if (wait > 0 && distM(l.from, b.from) / 1.2 <= wait / 1000) best = Math.min(best, wait / 60e3);
+      if (!b || b.tripId === l.tripId || !inFilter(other) || busGone(other)) continue;
+      const wait = arrivalAt(b).t - t, end = outlook(other).end;
+      if (end && wait > 0 && distM(l.from, b.from) / 1.2 <= wait / 1000) best = Math.min(best, (end - home) / 60e3);
     }
-    return best < Infinity ? Math.round(best) : null;
+    return best < Infinity ? Math.max(1, Math.round(best)) : null;
   }
   /** { at, latest, gapMin, match } for a journey that starts with a walk to a stop, else null. */
   function leavePlan(it) {
@@ -891,7 +892,7 @@
     const live = ls?.state === 'coming' ? ls : null;
     const match = isRail(l.mode) ? 'train' : live ? (live.guess ? 'near' : 'exact') : 'timetable';
     const sched = +new Date(l.from.scheduledDeparture || l.startTime);
-    const plan = HomeOdds.leaveTime({ due: live ? live.eta : sched, walkSec: walk.duration, gapMin: gap, match, route: l.routeShortName, model: spreadModel(l) });
+    const plan = HomeOdds.leaveTime({ due: live ? live.eta : sched, walkSec: walk.duration, gapMin: gap, match, route: l.routeShortName, model: spreadModel(l), plain: plainLeave(it) });
     if (!plan) return null;
     // Earlier at once, but later only by a minute or more, so the countdown doesn't wobble.
     if (was && plan.at > was.at && plan.at < was.at + 60e3) plan.at = was.at;
@@ -1568,7 +1569,7 @@
       const plan = leavePlan(it);
       // Just opened: the bus may be late, so hear where it is before going by the timetable.
       if (proxyUrl && isBusLeg(l) && !ls && plan && now - steady.get(itKey(it)).since < 20e3) continue;
-      const r = HomeLive.leaveReminder({ ...info, eta: ls?.state === 'coming' ? ls.eta : undefined, at: plan?.at }, now);
+      const r = HomeLive.leaveReminder({ ...info, eta: ls?.state === 'coming' ? ls.eta : undefined, at: ls?.guess && plan ? Math.min(plan.at, info.leaveAt) : plan?.at }, now); // a best match may be the wrong bus, so it never puts this off
       if (!r.due) continue;
       alerted[key] = { type: 'leave', at: now, own: !serverSends(l) };
       alerted['#lastLeave'] = { type: 'leave', at: now };
@@ -1791,7 +1792,7 @@
     syncing = true;
     const was = push.error;
     try {
-      const now = Date.now();
+      const now = Date.now(), rideNow = riding() && itKey(riding()); // already left for that one: no need to resend it as the wait for the next changes
       const legs = [];
       for (const it of watchedJourneys()) {
         const info = leaveInfo(it);
@@ -1802,7 +1803,7 @@
           const sched = +new Date(l.from.scheduledDeparture || l.startTime);
           const arrive = +new Date(l.to.scheduledArrival || l.endTime);
           if (arrive + Math.max(0, lateMs(l) || 0) < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
-          const leave = info && info.l === l && !isOff(l) ? { leaveAt: info.leaveAt, walkMin: info.walkMin, walkSec: it.legs[0].duration, gapMin: leavePlan(it)?.gapMin ?? null, belled: watched.has(itKey(it)) } : {};
+          const leave = info && info.l === l && !isOff(l) ? { leaveAt: info.leaveAt, walkMin: info.walkMin, walkSec: it.legs[0].duration, gapMin: (itKey(it) !== rideNow && leavePlan(it)?.gapMin) || null, belled: watched.has(itKey(it)) } : {};
           if (train) {
             legs.push({ kind: 'train', key: liveKey(l), name: `${legName(l)} train`, stop: l.from.name, at: fmtTime(new Date(sched)), sched, arrive, from: HomeLive.stationCode(l.from.stopId), to: HomeLive.stationCode(l.to.stopId), offStop: l.to.name, told: toldAbout(l), ...leave });
             continue;

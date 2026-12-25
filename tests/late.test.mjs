@@ -111,7 +111,7 @@ test('"time to leave" allows for a long wait for the next bus, at the same minut
   // As in app.test.mjs: the 17:20 with no live signal, 6 minutes' walk, and the next at 17:50.
   const r = new Run('A', T + 10 * MIN), walk = { leaveAt: T + 14 * MIN, walkMin: 6, walkSec: 360 };
   const go = async (more, extra = {}) => { const bodies = []; const out = await evening({ legs: [busLeg(r, { at: '17:20', ...walk, ...more })], from: 1, to: 25, bus: () => null, bodies, ...extra }); return [only(out, /Time to leave/), bodies[0]]; };
-  assert.deepEqual(await go({ gapMin: 30 }), [['+9 Time to leave for the 17:20 Y1 bus'], 'Walk 6 min to Stop 10. Next one is 30 min later, so this leaves 5 min in hand.']);
+  assert.deepEqual(await go({ gapMin: 30 }), [['+9 Time to leave for the 17:20 Y1 bus'], "Walk 6 min to Stop 10. Miss it and you're home 30 min later, so this leaves 5 min in hand."]);
   // Nobody knows when the next one is.
   assert.deepEqual(await go({}), [['+9 Time to leave for the 17:20 Y1 bus'], 'Walk 6 min to Stop 10. This leaves 5 min in hand.']);
   // An old copy of the app, whose screen says 17:14.
@@ -128,4 +128,12 @@ test('a late bus and a long wait: the reminder waits for the bus, minutes in han
     const out = await evening({ legs: [busLeg(r, { at: '17:02', leaveAt: T - MIN, walkMin: 3, walkSec: 180, gapMin: 30 })], from: 0, to: 20, bus: (n) => (gap.includes((n - T) / MIN) ? null : r.vehicle(n)) });
     assert.deepEqual(only(out, /Time to leave/), ['+3 Time to leave for the 17:02 Y1 bus']);
   }
+});
+
+test('a best match may be the wrong bus, so it never puts "time to leave" off', async () => {
+  // The 17:10 has no live signal. The only bus showing is the one 4 minutes behind it.
+  const r = new Run('A', T), behind = new Run('B', T + 4 * MIN);
+  const go = async (more) => +only(await evening({ legs: [busLeg(r, { leaveAt: T + 8 * MIN, walkMin: 2, ...more })], from: 0, to: 20, bus: (n) => behind.vehicle(n) }), /Time to leave/)[0].slice(1, 3);
+  assert.equal(await go({}), 8);
+  assert.equal(await go({ walkSec: 120, gapMin: 8 }), 8);
 });

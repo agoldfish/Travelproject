@@ -162,8 +162,9 @@
   /**
    * When to set off for a bus or train. The app's countdown, its alert and the Worker's reminder all use this.
    *   due: when it should reach the stop, by the best information there is; walkSec: the walk there
-   *   gapMin: minutes to the next one that would get you home (unknown counts as 30)
+   *   gapMin: how many minutes later you'd be home if you missed it (unknown counts as 30)
    *   match, route, model: as spreadFor
+   *   plain: when the planner and live times alone say to start (ms). The answer is never later than this
    * It works from the walk, not from when the planner says to start. The planner (MOTIS) puts nothing in hand on
    * purpose: it starts you at departure minus the walk (nigiri, start_times.cc). It does round the walk up to a whole
    * minute (motis, endpoints/routing.cc), so there can be up to a minute more in hand than we say. Whether the walk
@@ -172,13 +173,13 @@
    * after `latest` means running.
    */
   function leaveTime(opts) {
-    const { due, walkSec, gapMin, match, route, model } = obj(opts);
+    const { due, walkSec, gapMin, match, route, model, plain } = obj(opts);
     const walk = num(walkSec, NaN), latest = when(due) - walk * 1000;
     if (!Number.isFinite(latest) || walk < 0) return null;
     const gap = num(gapMin, 0) > 0 ? gapMin : null;
     // How far out the time will be when you set off, not now: otherwise it would drift as the bus gets nearer.
     const spread = spreadFor(model, { match, route, aheadMin: walk / 60 + 2 });
-    return { at: latest - marginFor(gap, spread) * MIN, latest, gapMin: gap };
+    return { at: Math.min(latest - marginFor(gap, spread) * MIN, num(plain, Infinity)), latest, gapMin: gap };
   }
   /** When to leave as things stand: never in the past while a walk would still get you there. */
   const leaveBy = (plan, now) => Math.max(plan.at, Math.min(now, plan.latest));
@@ -187,7 +188,7 @@
     const inHand = plan ? Math.floor((plan.latest - leaveBy(plan, now)) / MIN + 1e-6) : 0;
     if (inHand < 1 || !(Math.abs(plan.at - plain) >= MIN)) return '';
     const left = `leaves ${inHand} min in hand`;
-    return plan.gapMin ? `Next one is ${Math.max(1, Math.round(plan.gapMin))} min later, so this ${left}` : `This ${left}`;
+    return plan.gapMin ? `Miss it and you're home ${Math.max(1, Math.round(plan.gapMin))} min later, so this ${left}` : `This ${left}`;
   }
 
   /* ---------------- changing buses ---------------- */

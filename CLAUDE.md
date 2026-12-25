@@ -22,7 +22,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   (`alertMessage`). `journeyOutlook` spots a late bus missing its connection; the app then asks the planner for the
   next way home from that stop (`findConnections`, `outlook`). The app keeps the journey you're on (`riding()`) watched until you arrive.
 - `odds.js`: how sure we are (`HomeOdds`; no DOM, shared with the Worker). `leaveTime` is the one sum for when to leave: due time minus walk
-  minus minutes in hand, more for a long gap to the next one or an uncertain time. The ring, cards, alert and Worker reminder all use it;
+  minus minutes in hand, more if missing it gets you home much later or the time is uncertain, and never later than the planner says. The ring, cards, alert and Worker reminder all use it;
   the app sends `walkSec` and `gapMin` with the watch list. `leavePlan` in `app.js` keeps it steady (later only by a minute or more).
   The planner (MOTIS) adds no slack of its own, but rounds the walk to the stop up to a whole minute (read in its source, not checked live).
   `tightChange` warns of a change you may miss, and `findConnections` asks what follows it beforehand (at most 3 journeys, every 10 min).

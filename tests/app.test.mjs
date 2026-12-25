@@ -252,7 +252,7 @@ onPhone('a long wait for the next bus: leave earlier, say why, and the alert and
   const p = await open(world, { pos: WALK_AWAY, push: true });
   await p.go(MIN);
   assert.match(await p.hero(), /^Leave in \| 7:\d\d/); // at 17:09, not 17:14
-  assert.equal(await p.text('#heroWhy'), 'Next one is 30 min later, so this leaves 5 min in hand');
+  assert.equal(await p.text('#heroWhy'), "Miss it and you're home 30 min later, so this leaves 5 min in hand");
   assert.match(await p.text('.steps'), /17:09\s+Walk 6 min/);
   assert.deepEqual(await p.banners(), [], 'no reminder yet');
   const leg = p.sim.subs.at(-1).legs[0];
@@ -260,7 +260,7 @@ onPhone('a long wait for the next bus: leave earlier, say why, and the alert and
   await p.until(T + 8 * MIN);
   assert.ok(!(await p.banners()).some((x) => /Time to leave/.test(x)));
   await p.until(T + 9.2 * MIN);
-  assert.match((await p.banners())[0], /Time to leave for the 17:20 Y1 bus Walk 6 min to Stop 10\. Next one is 30 min later, so this leaves 5 min in hand\./);
+  assert.match((await p.banners())[0], /Time to leave for the 17:20 Y1 bus Walk 6 min to Stop 10\. Miss it and you're home 30 min later, so this leaves 5 min in hand\./);
   // Still time to walk there: it says go, and doesn't move on to the 17:50 or into the past.
   await p.until(T + 12 * MIN);
   assert.match(await p.hero(), /^Leave now \| Go/);
@@ -274,7 +274,7 @@ onPhone('a bus soon after: nothing extra to say, and the plain view has the reas
   const p = await open({ runs: [a, b], plan: plannerWith(afterWalk(a, 5), afterWalk(b, 5)) }, { pos: WALK_AWAY });
   assert.match(await p.hero(), /Leave/);
   const q = await open({ runs: [new Run('A', T + 10 * MIN, { hidden: true }), c], plan: plannerWith(afterWalk(new Run('A', T + 10 * MIN), 6), afterWalk(c, 6)) }, { pos: WALK_AWAY, page: 'compact/index.html' });
-  assert.equal(await q.text('#heroWhy'), 'Next one is 30 min later, so this leaves 5 min in hand');
+  assert.equal(await q.text('#heroWhy'), "Miss it and you're home 30 min later, so this leaves 5 min in hand");
 });
 
 onPhone('the leave time does not wobble later by less than a minute', async (open) => {
@@ -357,4 +357,50 @@ onPhone('learnt odds: asked for once a day per route, used, and kept for when th
   assert.equal(await p.js(() => document.getElementById('oddsNote').textContent), 'Odds learned from 412 buses');
   const n = await open({ ...world }, { pos: WALK_AWAY });
   assert.equal(await n.js(() => document.getElementById('oddsNote').textContent), 'Odds are estimates until your Pi has recorded enough buses');
+});
+
+/** Six minutes for a 5:04 walk, as the planner rounds it, then stop 10 to 20 and home at `home`. */
+const roundedWalk = (r, home) => { const dep = r.t0 + 10 * MIN; return journey(walk(dep - 6 * MIN, dep - 6 * MIN + 304e3, { name: 'Stop 10' }), r.leg(10, 20), walk(dep + 10 * MIN, home, END)); };
+
+onPhone('minutes in hand go by how much later you would be home, not how soon another bus comes', async (open) => {
+  // Another bus is 5 minutes behind the 17:20, but it gets you home 40 minutes later.
+  const a = new Run('A', T + 10 * MIN), b = new Run('B', T + 15 * MIN, { line: '2' });
+  const p = await open({ runs: [a, b], plan: plannerWith(roundedWalk(a, T + 35 * MIN), roundedWalk(b, T + 75 * MIN)) }, { pos: WALK_AWAY });
+  assert.match(await p.text('#heroWhy'), /^Miss it and you're home 40 min later, so this leaves [3-6] min in hand$/);
+});
+
+onPhone('with another bus right behind, the time to leave is no later than the planner says', async (open) => {
+  const a = new Run('A', T + 10 * MIN), b = new Run('B', T + 12 * MIN);
+  const p = await open({ runs: [a, b], plan: plannerWith(roundedWalk(a, T + 35 * MIN), roundedWalk(b, T + 37 * MIN)) }, { pos: WALK_AWAY });
+  await p.until(T + 13 * MIN);
+  const [, m, s] = /^Leave in \| (\d):(\d\d)/.exec(await p.hero());
+  assert.ok(+m * 60 + +s <= 60, 'by 17:14');
+});
+
+onPhone('a best match does not put the reminder off', async (open) => {
+  const a = new Run('A', T, { hidden: true }), b = new Run('B', T + 4 * MIN), c = new Run('C', T + 8 * MIN, { hidden: true }); // B is another run, 4 minutes behind the 17:10
+  const p = await open({ runs: [a, b, c], plan: plannerWith(afterWalk(a, 2), afterWalk(c, 2)) }, { pos: [51.4885, -2.58] });
+  await p.until(T + 7.7 * MIN);
+  assert.match(await p.text('#journeys'), /best match/);
+  assert.ok((await p.banners()).some((x) => /Time to leave for the 17:10/.test(x)));
+});
+
+onPhone('never says to let a bus go for the last one, even if the planner lists that one twice or another has already gone early', async (open) => {
+  // The 2, twenty seconds early, is the last way home. The planner also gives it with a change; and a 3, due after it, is running 6 min early.
+  const f = new Run('F', T - 5 * MIN, { line: '1' }), t = new Run('T', T - 2 * MIN, { line: '2', delay: -0.4 }), c = new Run('C', T, { line: '9' }), e = new Run('E', T, { line: '3', delay: -6 });
+  const J = (r, home) => journey(r.leg(10, 20), walk(r.t0 + 20 * MIN, home, END));
+  const twice = journey(t.leg(10, 15), walk(T + 13 * MIN, T + 15 * MIN, { name: 'Stop 18' }), c.leg(18, 28), walk(T + 28 * MIN, T + 45 * MIN, END));
+  for (const [other, says] of [[twice, ''], [J(e, T + 55 * MIN), ''], [J(new Run('G', T + 2 * MIN, { line: '4' }), T + 55 * MIN), 'Let the 1 go: the 2 gets you home 20 min sooner']]) {
+    const p = await open({ runs: [f, t, c, e, new Run('G', T + 2 * MIN, { line: '4' })], plan: plannerWith(J(f, T + 50 * MIN), J(t, T + 30 * MIN), other) });
+    await p.until(T + 2 * MIN);
+    if (says) assert.equal(await p.text('#heroWhy'), says); else assert.doesNotMatch(await p.text('#heroWhy'), /Let the 1 go/);
+  }
+});
+
+onPhone('once you are on your way, news of the buses behind is not sent to the Worker every minute (storage writes are limited)', async (open) => {
+  const runs = Array.from({ length: 5 }, (_, k) => new Run(`R${k}`, T - 10 * MIN + k * 9 * MIN));
+  const p = await open({ runs, plan: plannerWith(...runs.map((r) => afterWalk(r, 5))) }, { push: true, pos: WALK_AWAY });
+  for (let m = 1; m <= 20; m++) { runs.forEach((r, k) => { r.delay = 2 + ((m * 7 + k * 3) % 3 - 1) / 2; }); await p.until(T + m * MIN); }
+  assert.ok(p.watching().includes('R1'), 'the one you took is still watched');
+  assert.ok(p.sim.subs.length <= 8, `${p.sim.subs.length} sent`);
 });

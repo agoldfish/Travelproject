@@ -35,7 +35,7 @@ import { crsFor } from './stations.js';
 import { sendPush, checkVapid } from './webpush.js';
 import { putSpread, getSpread, spreadHealth, SPREAD_KV } from './spread.js';
 
-export const WORKER_VERSION = '2026-12-25b'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-25c'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const TRAIN_CACHE_SECONDS = 30;
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
@@ -327,8 +327,9 @@ const LEAVE_CHECK_MIN = 20; // more than the most we'd ever have you wait at the
 async function leaveTimeFor(leg, { sched, eta, match, route }, learnt, now) {
   const due = Number.isFinite(eta) ? eta : sched;
   if (leg.walkSec == null || now < Math.min(due, sched) - leg.walkSec * 1000 - LEAVE_CHECK_MIN * 60e3) return null;
-  const plan = HomeOdds.leaveTime({ due, walkSec: leg.walkSec, gapMin: leg.gapMin, match, route, model: await learnt() });
-  return { ...plan, why: HomeOdds.leaveWhy(plan, leg.leaveAt + HomeLive.leaveShift(eta, sched), now) };
+  const plain = leg.leaveAt + HomeLive.leaveShift(eta, sched);
+  const plan = HomeOdds.leaveTime({ due, walkSec: leg.walkSec, gapMin: leg.gapMin, match, route, model: await learnt(), plain });
+  return { ...plan, why: HomeOdds.leaveWhy(plan, plain, now) };
 }
 
 const fmt = (t) => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }).format(new Date(t));
@@ -420,7 +421,7 @@ export async function runAlerts(env, now = Date.now()) {
         const eta = coming ? st.eta : held ? boardSched + held.delay * 60e3 : guess ? guess.eta : undefined;
         const time = (eta, match) => leaveTimeFor(j.leg, { sched: boardSched, eta, match, route: j.leg.line }, learnt, now);
         const plan = await time(eta, coming || held ? 'exact' : guess ? 'near' : 'timetable');
-        const r2 = HomeLive.leaveReminder({ leaveAt, boardSched, eta, held: !!held, at: plan?.at }, now);
+        const r2 = HomeLive.leaveReminder({ leaveAt, boardSched, eta, held: !!held, at: guess ? Math.min(plan?.at ?? leaveAt, leaveAt) : plan?.at }, now); // a best match may be the wrong bus, so it never puts this off
         const usual = coming ? Math.min(leaveAt, (await time(undefined, 'timetable'))?.at ?? leaveAt) : leaveAt; // without live news
         if (coming && now >= usual - 2 * 60e3 && now < r2.at - 30e3 && r2.at > usual && held?.delay !== st.delayMin) {
           j.mine.mem[heldKey] = { delay: st.delayMin, at: now };

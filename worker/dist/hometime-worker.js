@@ -692,19 +692,19 @@ var require_odds = __commonJS({
         return margins.get(key);
       }
       function leaveTime(opts) {
-        const { due, walkSec, gapMin, match, route, model } = obj(opts);
+        const { due, walkSec, gapMin, match, route, model, plain } = obj(opts);
         const walk = num2(walkSec, NaN), latest = when(due) - walk * 1e3;
         if (!Number.isFinite(latest) || walk < 0) return null;
         const gap = num2(gapMin, 0) > 0 ? gapMin : null;
         const spread = spreadFor(model, { match, route, aheadMin: walk / 60 + 2 });
-        return { at: latest - marginFor(gap, spread) * MIN, latest, gapMin: gap };
+        return { at: Math.min(latest - marginFor(gap, spread) * MIN, num2(plain, Infinity)), latest, gapMin: gap };
       }
       const leaveBy = (plan, now) => Math.max(plan.at, Math.min(now, plan.latest));
       function leaveWhy(plan, plain, now) {
         const inHand = plan ? Math.floor((plan.latest - leaveBy(plan, now)) / MIN + 1e-6) : 0;
         if (inHand < 1 || !(Math.abs(plan.at - plain) >= MIN)) return "";
         const left = `leaves ${inHand} min in hand`;
-        return plan.gapMin ? `Next one is ${Math.max(1, Math.round(plan.gapMin))} min later, so this ${left}` : `This ${left}`;
+        return plan.gapMin ? `Miss it and you're home ${Math.max(1, Math.round(plan.gapMin))} min later, so this ${left}` : `This ${left}`;
       }
       function connection(opts) {
         const { arrive, depart, changeSec, arriveSpread, departSpread } = obj(opts);
@@ -1213,7 +1213,7 @@ async function getSpread(url, env, json2, cors) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-25b";
+var WORKER_VERSION = "2026-12-25c";
 var CACHE_SECONDS = 10;
 var TRAIN_CACHE_SECONDS = 30;
 var BACKUP_SECONDS = 300;
@@ -1491,8 +1491,9 @@ var LEAVE_CHECK_MIN = 20;
 async function leaveTimeFor(leg, { sched, eta, match, route }, learnt, now) {
   const due = Number.isFinite(eta) ? eta : sched;
   if (leg.walkSec == null || now < Math.min(due, sched) - leg.walkSec * 1e3 - LEAVE_CHECK_MIN * 6e4) return null;
-  const plan = import_odds.default.leaveTime({ due, walkSec: leg.walkSec, gapMin: leg.gapMin, match, route, model: await learnt() });
-  return { ...plan, why: import_odds.default.leaveWhy(plan, leg.leaveAt + import_live.default.leaveShift(eta, sched), now) };
+  const plain = leg.leaveAt + import_live.default.leaveShift(eta, sched);
+  const plan = import_odds.default.leaveTime({ due, walkSec: leg.walkSec, gapMin: leg.gapMin, match, route, model: await learnt(), plain });
+  return { ...plan, why: import_odds.default.leaveWhy(plan, plain, now) };
 }
 var fmt = (t) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }).format(new Date(t));
 async function runAlerts(env, now = Date.now()) {
@@ -1582,7 +1583,7 @@ async function runAlerts(env, now = Date.now()) {
         const eta = coming ? st.eta : held ? boardSched + held.delay * 6e4 : guess ? guess.eta : void 0;
         const time = (eta2, match) => leaveTimeFor(j.leg, { sched: boardSched, eta: eta2, match, route: j.leg.line }, learnt, now);
         const plan = await time(eta, coming || held ? "exact" : guess ? "near" : "timetable");
-        const r2 = import_live.default.leaveReminder({ leaveAt, boardSched, eta, held: !!held, at: plan?.at }, now);
+        const r2 = import_live.default.leaveReminder({ leaveAt, boardSched, eta, held: !!held, at: guess ? Math.min(plan?.at ?? leaveAt, leaveAt) : plan?.at }, now);
         const usual = coming ? Math.min(leaveAt, (await time(void 0, "timetable"))?.at ?? leaveAt) : leaveAt;
         if (coming && now >= usual - 2 * 6e4 && now < r2.at - 3e4 && r2.at > usual && held?.delay !== st.delayMin) {
           j.mine.mem[heldKey] = { delay: st.delayMin, at: now };

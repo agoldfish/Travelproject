@@ -251,7 +251,7 @@ test('leaveTime: walk and minutes in hand before it is due, more for a longer wa
 test('leaveBy: never in the past while a walk would do; leaveWhy: only when it makes a minute of difference', () => {
   const p = { at: at(10), latest: at(14), gapMin: 30 };
   assert.deepEqual([5, 12, 14, 16].map((m) => (O.leaveBy(p, at(m)) - T0) / MIN), [10, 12, 14, 14]);
-  assert.equal(O.leaveWhy(p, at(14), at(0)), 'Next one is 30 min later, so this leaves 4 min in hand');
+  assert.equal(O.leaveWhy(p, at(14), at(0)), "Miss it and you're home 30 min later, so this leaves 4 min in hand");
   assert.equal(O.leaveWhy({ ...p, gapMin: null }, at(14), at(0)), 'This leaves 4 min in hand');
   assert.equal(O.leaveWhy(p, at(10.9), at(0)), '');
   assert.equal(O.leaveWhy(p, at(14), at(14)), '', 'nothing left in hand');
@@ -265,4 +265,11 @@ test('missWords and learntFrom', () => {
   assert.equal(O.learntFrom([m, null, 'x']), 412); // the same buses are in both groups, so they aren't added up
   assert.equal(O.learntFrom([{ v: 1, cells: { 'exact|0-5': { n: 59, q } }, routes: {} }]), 0);
   assert.equal(O.learntFrom(), 0);
+});
+
+test('leaveTime is never later than the planner and live times alone would say', () => {
+  const plan = (plain, gapMin) => O.leaveTime({ due: at(20), walkSec: 304, gapMin, match: 'exact', plain });
+  assert.equal(plan(at(14), 2).at, at(14), 'the planner allows 6 minutes for a 5:04 walk');
+  assert.ok(plan(at(14), 60).at < at(14), 'earlier is still fine');
+  assert.equal(plan(undefined, 2).at, plan(NaN, 2).at);
 });

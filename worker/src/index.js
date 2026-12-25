@@ -30,7 +30,7 @@ import { fetchTrains, checkRail } from './rail.js';
 import { crsFor } from './stations.js';
 import { sendPush, checkVapid } from './webpush.js';
 
-export const WORKER_VERSION = '2026-12-23a'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-25a'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const TRAIN_CACHE_SECONDS = 30;
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
@@ -44,6 +44,7 @@ const MAX_SUBS = 10;
 const MAX_LEGS = 6;
 const MAX_BODY = 400_000;
 const LOOKAHEAD_MIN = 90;  // only track buses due within this time
+const LATE_MIN = 45;       // keep following a bus this long after its timetabled arrival, until you've been told to get off
 const PUSH_HOSTS = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
 
 export default {
@@ -329,7 +330,7 @@ export async function runAlerts(env, now = Date.now()) {
         if (leg.sched <= now + LOOKAHEAD_MIN * 60e3 && now <= leg.arrive + (late + 5) * 60e3) trainJobs.push({ sub, mine, leg });
         continue;
       }
-      const until = leg.profile.alightSched ? leg.profile.alightSched + 5 * 60e3 : leg.profile.boardSched + 2 * 60e3;
+      const until = leg.profile.alightSched ? leg.profile.alightSched + (mine.mem[offKey(leg)] ? 5 : LATE_MIN) * 60e3 : leg.profile.boardSched + 2 * 60e3;
       if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 60e3 || now > until) continue;
       const { profile, boardIdx, alightIdx } = HomeLive.restoreProfile(leg.profile);
       // Before boarding, look for the bus up to your stop; once it should have left, up to where you get off.
@@ -366,13 +367,21 @@ export async function runAlerts(env, now = Date.now()) {
       // "Time to leave" reminder (walk to the stop), shifted later or earlier if your bus is live and late or early.
       const quiet = !j.leg.belled && now - j.mine.lastLeave < HomeLive.LEAVE_QUIET_MS; // one reminder at a time
       if (j.leg.leaveAt && !j.mine.mem[`${HomeLive.tripKey(j.leg.key)}#leave`] && !quiet) {
-        const eta = st && st.state === 'coming' ? st.eta : undefined;
-        const r2 = HomeLive.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
+        // While a late bus is putting the reminder off, remember how late it was, so one missed report doesn't undo that.
+        const { leaveAt, profile: { boardSched } } = j.leg;
+        const heldKey = `${HomeLive.tripKey(j.leg.key)}#held`, held = st?.state === 'gone' ? null : j.mine.mem[heldKey];
+        const coming = st?.state === 'coming';
+        const eta = coming ? st.eta : held ? boardSched + held.delay * 60e3 : undefined;
+        const r2 = HomeLive.leaveReminder({ leaveAt, boardSched, eta, held: !!held }, now);
+        if (coming && now >= leaveAt - 2 * 60e3 && now < r2.at - 30e3 && r2.at > leaveAt && held?.delay !== st.delayMin) {
+          j.mine.mem[heldKey] = { delay: st.delayMin, at: now };
+          changed = true;
+        }
         if (r2.due) {
           j.mine.mem[`${HomeLive.tripKey(j.leg.key)}#leave`] = { type: 'leave', at: now };
           j.mine.lastLeave = now;
           changed = true;
-          const delay = st && st.state === 'coming' ? st.delayMin : 0;
+          const delay = coming ? st.delayMin : held ? held.delay : 0;
           const m = HomeLive.alertMessage('leave', delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
           queue(j.sub.endpoint, { title: m.title, body: m.body, tag: `${HomeLive.tripKey(j.leg.key)}#leave`, type: 'leave' });
         }
@@ -470,8 +479,9 @@ async function checkTrains(env, jobs, queue, now, summary) {
     };
 
     // Trains often make up time, so a late one doesn't move the reminder.
+    const cancelled = st ? st.cancelled : j.mine.mem[trip]?.type === 'cancelled'; // no answer this time: go by what we last said
     const quiet = !leg.belled && now - j.mine.lastLeave < HomeLive.LEAVE_QUIET_MS;
-    if (leg.leaveAt && !j.mine.mem[`${trip}#leave`] && !quiet && !st?.cancelled && HomeLive.leaveReminder({ leaveAt: leg.leaveAt, boardSched: leg.sched }, now).due) {
+    if (leg.leaveAt && !j.mine.mem[`${trip}#leave`] && !quiet && !cancelled && HomeLive.leaveReminder({ leaveAt: leg.leaveAt, boardSched: leg.sched }, now).due) {
       remember(j, `${trip}#leave`, { type: 'leave' });
       j.mine.lastLeave = now;
       send('leave', 0, {}, `${trip}#leave`);

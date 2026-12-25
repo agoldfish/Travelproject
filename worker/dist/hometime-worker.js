@@ -468,11 +468,11 @@ var require_live = __commonJS({
         const d = eta - boardSched;
         return d > 6e4 || d <= -6e4 ? d - 6e4 : 0;
       }
-      function leaveReminder({ leaveAt, boardSched, eta }, now = Date.now()) {
+      function leaveReminder({ leaveAt, boardSched, eta, held = false }, now = Date.now()) {
         if (!Number.isFinite(leaveAt) || !Number.isFinite(boardSched)) return { at: NaN, due: false };
         const shift = leaveShift(eta, boardSched);
         const at = leaveAt + shift;
-        const due = now >= at - 3e4 && now <= Math.max(at, leaveAt) + 3 * 6e4 && now < boardSched + shift;
+        const due = now >= at - 3e4 && (held || now <= Math.max(at, leaveAt) + 3 * 6e4) && now < boardSched + shift;
         return { at, due };
       }
       function alightReminder({ departAt, arriveAt, delayMs = 0, stopsAway, distanceM }, now = Date.now()) {
@@ -819,7 +819,7 @@ async function checkVapid({ publicKey, privateKey, subject }) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-23a";
+var WORKER_VERSION = "2026-12-25a";
 var CACHE_SECONDS = 10;
 var TRAIN_CACHE_SECONDS = 30;
 var BACKUP_SECONDS = 300;
@@ -832,6 +832,7 @@ var MAX_SUBS = 10;
 var MAX_LEGS = 6;
 var MAX_BODY = 4e5;
 var LOOKAHEAD_MIN = 90;
+var LATE_MIN = 45;
 var PUSH_HOSTS = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
 var index_default = {
   async fetch(request, env, ctx) {
@@ -1110,7 +1111,7 @@ async function runAlerts(env, now = Date.now()) {
         if (leg.sched <= now + LOOKAHEAD_MIN * 6e4 && now <= leg.arrive + (late + 5) * 6e4) trainJobs.push({ sub, mine, leg });
         continue;
       }
-      const until = leg.profile.alightSched ? leg.profile.alightSched + 5 * 6e4 : leg.profile.boardSched + 2 * 6e4;
+      const until = leg.profile.alightSched ? leg.profile.alightSched + (mine.mem[offKey(leg)] ? 5 : LATE_MIN) * 6e4 : leg.profile.boardSched + 2 * 6e4;
       if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 6e4 || now > until) continue;
       const { profile, boardIdx, alightIdx } = import_live.default.restoreProfile(leg.profile);
       const onBoard = alightIdx > boardIdx && now >= leg.profile.boardSched - 2 * 6e4;
@@ -1140,13 +1141,20 @@ async function runAlerts(env, now = Date.now()) {
       const st = sure ? import_live.default.liveStatus(j.profile, j.boardIdx, v, now) : null;
       const quiet = !j.leg.belled && now - j.mine.lastLeave < import_live.default.LEAVE_QUIET_MS;
       if (j.leg.leaveAt && !j.mine.mem[`${import_live.default.tripKey(j.leg.key)}#leave`] && !quiet) {
-        const eta = st && st.state === "coming" ? st.eta : void 0;
-        const r2 = import_live.default.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
+        const { leaveAt, profile: { boardSched } } = j.leg;
+        const heldKey = `${import_live.default.tripKey(j.leg.key)}#held`, held = st?.state === "gone" ? null : j.mine.mem[heldKey];
+        const coming = st?.state === "coming";
+        const eta = coming ? st.eta : held ? boardSched + held.delay * 6e4 : void 0;
+        const r2 = import_live.default.leaveReminder({ leaveAt, boardSched, eta, held: !!held }, now);
+        if (coming && now >= leaveAt - 2 * 6e4 && now < r2.at - 3e4 && r2.at > leaveAt && held?.delay !== st.delayMin) {
+          j.mine.mem[heldKey] = { delay: st.delayMin, at: now };
+          changed = true;
+        }
         if (r2.due) {
           j.mine.mem[`${import_live.default.tripKey(j.leg.key)}#leave`] = { type: "leave", at: now };
           j.mine.lastLeave = now;
           changed = true;
-          const delay = st && st.state === "coming" ? st.delayMin : 0;
+          const delay = coming ? st.delayMin : held ? held.delay : 0;
           const m2 = import_live.default.alertMessage("leave", delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
           queue(j.sub.endpoint, { title: m2.title, body: m2.body, tag: `${import_live.default.tripKey(j.leg.key)}#leave`, type: "leave" });
         }
@@ -1247,8 +1255,9 @@ async function checkTrains(env, jobs, queue, now, summary) {
       const m = import_live.default.alertMessage(type, delay, { name: leg.name, at: leg.at, stop: leg.stop, walkMin: leg.walkMin, ...info });
       queue(j.sub.endpoint, { title: m.title, body: m.body, tag: tag2, type });
     };
+    const cancelled = st ? st.cancelled : j.mine.mem[trip]?.type === "cancelled";
     const quiet = !leg.belled && now - j.mine.lastLeave < import_live.default.LEAVE_QUIET_MS;
-    if (leg.leaveAt && !j.mine.mem[`${trip}#leave`] && !quiet && !st?.cancelled && import_live.default.leaveReminder({ leaveAt: leg.leaveAt, boardSched: leg.sched }, now).due) {
+    if (leg.leaveAt && !j.mine.mem[`${trip}#leave`] && !quiet && !cancelled && import_live.default.leaveReminder({ leaveAt: leg.leaveAt, boardSched: leg.sched }, now).due) {
       remember(j, `${trip}#leave`, { type: "leave" });
       j.mine.lastLeave = now;
       send("leave", 0, {}, `${trip}#leave`);

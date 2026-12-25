@@ -1,0 +1,82 @@
+// The Worker's once-a-minute timer over a whole trip that goes wrong: late buses, missed reports, delayed trains.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import worker, { runAlerts } from '../worker/src/index.js';
+import { generateVapidKeys } from '../worker/src/webpush.js';
+import { fakeSubscription, decrypt } from './helpers/push-fakes.mjs';
+import { Run, T, MIN } from './helpers/runs.mjs';
+const L = createRequire(import.meta.url)('../live.js');
+
+const vapid = await generateVapidKeys(), phone = fakeSubscription();
+
+/**
+ * Run the timer every minute from `from` to `to` (minutes after 17:00) and list what reached the phone.
+ *   bus(now)   → a vehicle, or null when BODS doesn't have it
+ *   board(now) → National Rail's trainServices, or null when it doesn't answer
+ */
+async function evening({ legs, from, to, bus, board, min = 2 }) {
+  const kv = new Map(), out = [];
+  let now = T + from * MIN;
+  const env = { BODS_API_KEY: 'k', RAIL_API_KEY: 'r', VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey, VAPID_SUBJECT: 'mailto:alerts@example.com', SUBS: { get: async (k) => JSON.parse(kv.get(k) ?? 'null'), put: async (k, v) => void kv.set(k, v) } };
+  globalThis.fetch = async (url, o = {}) => {
+    url = String(url);
+    if (url.includes('bus-data')) {
+      const v = bus?.(now);
+      return new Response(v ? `<VehicleActivity><RecordedAtTime>${v.recordedAt}</RecordedAtTime><PublishedLineName>${v.line}</PublishedLineName><DirectionRef>outbound</DirectionRef><OriginAimedDepartureTime>${v.originAimedDeparture}</OriginAimedDepartureTime><Longitude>${v.lon}</Longitude><Latitude>${v.lat}</Latitude><VehicleRef>1</VehicleRef></VehicleActivity>` : '<x/>');
+    }
+    if (url.includes('raildata')) { const b = board(now); return b ? new Response(JSON.stringify({ trainServices: b })) : new Response('', { status: 500 }); }
+    out.push(`+${(now - T) / MIN} ${JSON.parse(decrypt(o.body, phone)).title}`);
+    return new Response('', { status: 201 });
+  };
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    const r = await worker.fetch(new Request('https://w.example/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: phone.sub, legs, min }) }), env, {});
+    assert.equal((await r.json()).watching, legs.length);
+    for (let i = from; i <= to; i++) { now = T + i * MIN; await runAlerts(env, now); }
+  } finally { Date.now = realNow; }
+  return out;
+}
+/** Board at stop 10 (17:10), get off at stop 20 (17:20). */
+const busLeg = (r, more = {}) => ({ key: `${r.id}|S10`, line: 'Y1', name: 'Y1 bus', stop: 'Stop 10', at: '17:10', offStop: 'Stop 20', directionId: '0', headsign: 'North', profile: L.compactProfile(L.buildProfile(r.trip().legs[0]), 10, 20), ...more });
+const only = (out, re) => out.filter((x) => re.test(x));
+
+test('"get off soon" comes once, two stops before, however late the bus is', async () => {
+  for (const late of [0, 6, 8, 12, 20, 35]) {
+    const r = new Run('A', T, { delay: late });
+    const out = await evening({ legs: [busLeg(r)], from: 5, to: 75, bus: (n) => r.vehicle(n) });
+    assert.deepEqual(only(out, /Get off soon/), [`+${18 + late} Get off soon: Stop 20`]);
+  }
+});
+
+test('a bus that never shows up live: one "get off soon" from the timetable, and nothing later', async () => {
+  const r = new Run('A', T);
+  assert.deepEqual(await evening({ legs: [busLeg(r)], from: 5, to: 75, bus: () => null }), ['+18 Get off soon: Stop 20']);
+});
+
+test('a late bus missing from the live feed for a minute or two does not bring "time to leave" forward', async () => {
+  // Leave 17:04 for the 17:10, which is really coming at 17:17: so leave at 17:10.
+  for (const gap of [[5], [5, 6], [8, 9, 10]]) {
+    const r = new Run('A', T, { delay: 7 });
+    const out = await evening({ legs: [busLeg(r, { leaveAt: T + 4 * MIN, walkMin: 6 })], from: 1, to: 20, bus: (n) => (gap.includes((n - T) / MIN) ? null : r.vehicle(n)) });
+    assert.deepEqual(only(out, /Time to leave/), ['+10 Time to leave for the 17:10 Y1 bus']);
+  }
+});
+
+test('a late bus that makes up time still gets one "time to leave", and none once it has gone', async () => {
+  const run = (delayAt) => {
+    const r = new Run('A', T, { delay: 6 });
+    return evening({ legs: [busLeg(r, { leaveAt: T + 2 * MIN, walkMin: 8 })], from: 0, to: 20, bus: (n) => { r.delay = delayAt((n - T) / MIN); return r.vehicle(n); } });
+  };
+  assert.deepEqual(only(await run((m) => (m >= 6 ? 1 : 6)), /Time to leave/), ['+6 Time to leave for the 17:10 Y1 bus']);
+  assert.deepEqual(only(await run((m) => (m >= 6 ? -5 : 6)), /Time to leave/), [], 'already past your stop');
+});
+
+const trainLeg = { kind: 'train', key: 't1|x', name: 'GWR train', stop: 'Bristol Temple Meads', at: '17:20', from: 'BRSTLTM4', to: 'BRSTPWY', sched: T + 20 * MIN, arrive: T + 32 * MIN, offStop: 'Bristol Parkway', leaveAt: T + 10 * MIN, walkMin: 10 };
+const service = (etd, eta = etd, more = {}) => [{ std: '17:20', etd, platform: '4', subsequentCallingPoints: [{ callingPoint: [{ crs: 'BPW', st: '17:32', et: eta }] }], ...more }];
+
+test('no "time to leave" for a cancelled train, even when National Rail then stops answering', async () => {
+  const cancelled = service('Cancelled', 'Cancelled', { isCancelled: true });
+  assert.deepEqual(await evening({ legs: [trainLeg], from: 5, to: 40, board: (n) => (n >= T + 10 * MIN && n < T + 12 * MIN ? null : cancelled) }), ['+5 17:20 GWR train is cancelled']);
+});

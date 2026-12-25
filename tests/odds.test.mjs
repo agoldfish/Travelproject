@@ -232,3 +232,37 @@ test('six journeys recalculated in under 20 ms', () => {
   console.log(`six journeys: first ${times[0].toFixed(1)} ms, middle ${middle.toFixed(1)} ms`);
   assert.ok(middle < 20, `${middle} ms`);
 });
+
+/* ---- when to leave ---- */
+
+test('leaveTime: walk and minutes in hand before it is due, more for a longer wait or a less certain time', () => {
+  const leave = (more) => O.leaveTime({ due: at(20), walkSec: 360, gapMin: 30, match: 'exact', ...more });
+  const p = leave();
+  assert.equal(p.latest, at(14));
+  assert.equal((p.latest - p.at) / MIN, O.leaveMargin({ gapMin: 30, spread: O.spreadFor(null, { match: 'exact', aheadMin: 8 }) }).margin);
+  assert.ok(leave({ gapMin: 60 }).at < p.at && leave({ gapMin: 8 }).at > p.at);
+  assert.ok(leave({ match: 'timetable' }).at < p.at);
+  assert.equal(leave({ gapMin: null }).at, p.at, 'unknown counts as 30');
+  for (const g of [1, 5, 30, 1e9, NaN, -3, 'x']) assert.ok(leave({ gapMin: g }).at <= p.latest, 'never makes you run');
+  for (const bad of [{ due: null }, { due: 'soon' }, { walkSec: NaN }, { walkSec: -1 }]) assert.equal(leave(bad), null);
+  assert.equal(O.leaveTime(), null);
+});
+
+test('leaveBy: never in the past while a walk would do; leaveWhy: only when it makes a minute of difference', () => {
+  const p = { at: at(10), latest: at(14), gapMin: 30 };
+  assert.deepEqual([5, 12, 14, 16].map((m) => (O.leaveBy(p, at(m)) - T0) / MIN), [10, 12, 14, 14]);
+  assert.equal(O.leaveWhy(p, at(14), at(0)), 'Next one is 30 min later, so this leaves 4 min in hand');
+  assert.equal(O.leaveWhy({ ...p, gapMin: null }, at(14), at(0)), 'This leaves 4 min in hand');
+  assert.equal(O.leaveWhy(p, at(10.9), at(0)), '');
+  assert.equal(O.leaveWhy(p, at(14), at(14)), '', 'nothing left in hand');
+  assert.equal(O.leaveWhy(null, at(14), at(0)), '');
+});
+
+test('missWords and learntFrom', () => {
+  assert.deepEqual([0.25, 0.5, 1, 0, NaN].map(O.missWords), ['about 1 in 4 to miss it', 'about even odds of missing it', 'almost certain to miss it', 'very unlikely to miss it', '']);
+  const q = Array.from({ length: 19 }, (_, i) => i - 9);
+  const m = { v: 1, cells: { 'exact|0-5': { n: 412, q }, 'exact|5-10': { n: 390, q } }, routes: { Y1: { 'near|0-5': { n: 59, q } } } };
+  assert.equal(O.learntFrom([m, null, 'x']), 412); // the same buses are in both groups, so they aren't added up
+  assert.equal(O.learntFrom([{ v: 1, cells: { 'exact|0-5': { n: 59, q } }, routes: {} }]), 0);
+  assert.equal(O.learntFrom(), 0);
+});

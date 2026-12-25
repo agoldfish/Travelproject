@@ -15,8 +15,8 @@ const vapid = await generateVapidKeys(), phone = fakeSubscription();
  *   bus(now)   → a vehicle, or null when BODS doesn't have it
  *   board(now) → National Rail's trainServices, or null when it doesn't answer
  */
-async function evening({ legs, from, to, bus, board, min = 2 }) {
-  const kv = new Map(), out = [];
+async function evening({ legs, from, to, bus, board, min = 2, spread, bodies }) {
+  const kv = new Map(spread ? [['spread', JSON.stringify(spread)]] : []), out = [];
   let now = T + from * MIN;
   const env = { BODS_API_KEY: 'k', RAIL_API_KEY: 'r', VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey, VAPID_SUBJECT: 'mailto:alerts@example.com', SUBS: { get: async (k) => JSON.parse(kv.get(k) ?? 'null'), put: async (k, v) => void kv.set(k, v) } };
   globalThis.fetch = async (url, o = {}) => {
@@ -27,6 +27,7 @@ async function evening({ legs, from, to, bus, board, min = 2 }) {
     }
     if (url.includes('raildata')) { const b = board(now); return b ? new Response(JSON.stringify({ trainServices: b })) : new Response('', { status: 500 }); }
     out.push(`+${(now - T) / MIN} ${JSON.parse(decrypt(o.body, phone)).title}`);
+    bodies?.push(JSON.parse(decrypt(o.body, phone)).body);
     return new Response('', { status: 201 });
   };
   const realNow = Date.now;
@@ -104,4 +105,27 @@ test('the Worker does not repeat what the phone has already said itself, but doe
   const legs = [busLeg(r, { leaveAt: T + 2 * MIN, walkMin: 8, told })];
   assert.deepEqual(await evening({ legs, from: 8, to: 40, bus: (n) => r.vehicle(n) }), ['+24 Get off soon: Stop 20']);
   assert.deepEqual(await evening({ legs: [busLeg(r, { told: { ...told, off: true } })], from: 8, to: 40, bus: (n) => { r.delay = n > T + 12 * MIN ? 10 : 6; return r.vehicle(n); } }), ['+13 17:10 Y1 bus is now 10 min late']);
+});
+
+test('"time to leave" allows for a long wait for the next bus, at the same minute and in the same words as the app', async () => {
+  // As in app.test.mjs: the 17:20 with no live signal, 6 minutes' walk, and the next at 17:50.
+  const r = new Run('A', T + 10 * MIN), walk = { leaveAt: T + 14 * MIN, walkMin: 6, walkSec: 360 };
+  const go = async (more, extra = {}) => { const bodies = []; const out = await evening({ legs: [busLeg(r, { at: '17:20', ...walk, ...more })], from: 1, to: 25, bus: () => null, bodies, ...extra }); return [only(out, /Time to leave/), bodies[0]]; };
+  assert.deepEqual(await go({ gapMin: 30 }), [['+9 Time to leave for the 17:20 Y1 bus'], 'Walk 6 min to Stop 10. Next one is 30 min later, so this leaves 5 min in hand.']);
+  // Nobody knows when the next one is.
+  assert.deepEqual(await go({}), [['+9 Time to leave for the 17:20 Y1 bus'], 'Walk 6 min to Stop 10. This leaves 5 min in hand.']);
+  // An old copy of the app, whose screen says 17:14.
+  assert.deepEqual(await go({ walkSec: undefined }), [['+14 Time to leave for the 17:20 Y1 bus'], 'Walk 6 min to Stop 10.']);
+  // The Pi has learnt that this route keeps to its timetable.
+  const q = Array.from({ length: 19 }, (_, i) => (i - 9) / 100);
+  const spread = { v: 1, made: '2026-12-01', days: 14, cells: {}, routes: { Y1: { 'timetable|5-10': { n: 412, q } } } };
+  assert.deepEqual(await go({ gapMin: 30 }, { spread }), [['+14 Time to leave for the 17:20 Y1 bus'], 'Walk 6 min to Stop 10.']);
+});
+
+test('a late bus and a long wait: the reminder waits for the bus, minutes in hand and all, even through a missed report', async () => {
+  const r = new Run('A', T - 8 * MIN, { delay: 7 }); // the 17:02, coming at 17:09: 3 minutes' walk and 3 in hand
+  for (const gap of [[], [1], [1, 2]]) {
+    const out = await evening({ legs: [busLeg(r, { at: '17:02', leaveAt: T - MIN, walkMin: 3, walkSec: 180, gapMin: 30 })], from: 0, to: 20, bus: (n) => (gap.includes((n - T) / MIN) ? null : r.vehicle(n)) });
+    assert.deepEqual(only(out, /Time to leave/), ['+3 Time to leave for the 17:02 Y1 bus']);
+  }
 });

@@ -4,6 +4,8 @@ A small, colourful web app that shows **live bus and train journeys from whereve
 or open it from Siri with a Shortcut.
 
 - A big countdown ring shows when to **leave**, along with what you're catching and when you'll be **home**.
+  It leaves you more minutes in hand when the next bus is a long wait or the time is less certain, and says so.
+- **Tight changes:** if you might miss a change, the card says how likely that is and what you'd catch instead.
 - Journey cards have a coloured route ribbon (🚶 🚌 🚆), live delays and platforms where they're published.
   A red marker moves along the ribbon while you're travelling.
 - Tabs show **✨ Best**, **🚌 Bus only** or **🚆 With train** journeys.
@@ -11,9 +13,10 @@ or open it from Siri with a Shortcut.
 - **At the stop:** when you're within about 80 m of the stop for one of your journeys, the countdown switches to
   that stop. It shows when the bus actually arrives, using the best information available (live GPS, then live
   times, then the timetable), how many stops away and how late it is, and the next option from the same stop.
+  If a bus behind the first one gets you home sooner, it tells you to let the first one go.
 - **Alerts:** tap *Alerts* and the app watches your next journey, plus any you tap 🔔 on.
   - **Time to leave 🚶:** a reminder when it's time to walk to the stop. If your bus is live and running
-    late, it comes later to match, minus a minute's safety margin. You get one reminder at a time; it
+    late, it comes later to match. It always goes by the same time as the countdown. You get one reminder at a time; it
     won't immediately nag you about the next option unless you tapped 🔔 on it.
   - **Delays:** late (and again if it gets later), early, back on time, cancelled, or left your stop
     early. You choose the threshold (1–10 min).
@@ -66,6 +69,7 @@ location; if you don't, it stays with the position the Shortcut sent:
 | `style.css` | Look, animations, light and dark mode |
 | `app.js` | Location, journey fetching, countdowns, map |
 | `live.js` | Live bus maths: match your bus, work out delay, stops away and arrival |
+| `odds.js` | How sure the times are: when to leave, tight changes, which bus to take |
 | `worker/` | Cloudflare Worker: live bus proxy and lock-screen alerts, plus setup guide |
 | `tests/` | Run `npm install` once, then `npm test` |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Home-screen app support and offline shell |

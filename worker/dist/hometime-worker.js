@@ -421,6 +421,7 @@ var require_live = __commonJS({
         if (was === "cancelled" || was === "gone") return { alert: null, memory: prev };
         const d = cur.delay;
         const quiet = { alert: null, memory: prev };
+        if (cur.state === "delayed") return prev?.delayed ? quiet : { alert: "delayed", memory: { ...prev, type: was === "late" ? "late" : "delayed", delayed: true } };
         if (!Number.isFinite(d)) return quiet;
         const tell = (alert, type, more) => ({ alert, memory: { ...prev, type, delay: d, ...more } });
         if (d >= min) {
@@ -428,7 +429,7 @@ var require_live = __commonJS({
           return d >= prev.delay + Math.max(2, Math.ceil(prev.delay / 2)) ? tell("later", "late") : quiet;
         }
         if (d <= -min) return was === "early" || prev?.early ? quiet : tell("early", "early", { early: true });
-        if ((was === "late" || was === "early") && !prev.recovered && Math.abs(d) <= Math.min(1, Math.max(0, min - 2))) return tell("recovered", "ontime", { recovered: true });
+        if ((was === "late" || was === "early" || was === "delayed") && !prev.recovered && Math.abs(d) <= Math.min(1, Math.max(0, min - 2))) return tell("recovered", "ontime", { recovered: true });
         return quiet;
       }
       function alertMessage(type, delay, info) {
@@ -440,6 +441,8 @@ var require_live = __commonJS({
             return { icon: "\u{1F422}", title: `${t} is ${delay} min late`, body: `Now due at ${info.stop} at ${info.due}.${leave}` };
           case "later":
             return { icon: "\u{1F40C}", title: `${t} is now ${delay} min late`, body: `Now due at ${info.stop} at ${info.due}.${leave}` };
+          case "delayed":
+            return { icon: "\u{1F422}", title: `${t} is delayed`, body: `No new time given yet. It was due from ${info.stop}.` };
           case "early":
             return { icon: "\u26A1", title: `${t} is ${-delay} min early!`, body: `Now due at ${info.stop} at ${info.due}. Don't miss it!` };
           case "recovered":
@@ -457,7 +460,8 @@ var require_live = __commonJS({
           case "leave": {
             const walk = info.walkMin ? `Walk ${info.walkMin} min to ${info.stop}.` : `Head to ${info.stop}.`;
             const live = delay > 0 ? ` It's running ${delay} min late, and this already allows for that.` : delay < 0 ? ` It's running ${-delay} min early.` : "";
-            return { icon: "\u{1F6B6}", title: `Time to leave for the ${t}`, body: walk + live };
+            const why = info.why ? ` ${info.why}.` : "";
+            return { icon: "\u{1F6B6}", title: `Time to leave for the ${t}`, body: walk + live + why };
           }
           default:
             return null;
@@ -468,11 +472,11 @@ var require_live = __commonJS({
         const d = eta - boardSched;
         return d > 6e4 || d <= -6e4 ? d - 6e4 : 0;
       }
-      function leaveReminder({ leaveAt, boardSched, eta }, now = Date.now()) {
+      function leaveReminder({ leaveAt, boardSched, eta, held = false, at: best }, now = Date.now()) {
         if (!Number.isFinite(leaveAt) || !Number.isFinite(boardSched)) return { at: NaN, due: false };
         const shift = leaveShift(eta, boardSched);
-        const at = leaveAt + shift;
-        const due = now >= at - 3e4 && now <= Math.max(at, leaveAt) + 3 * 6e4 && now < boardSched + shift;
+        const at = Number.isFinite(best) ? best : leaveAt + shift;
+        const due = now >= at - 3e4 && (held || now <= Math.max(at, leaveAt) + 3 * 6e4) && now < boardSched + shift;
         return { at, due };
       }
       function alightReminder({ departAt, arriveAt, delayMs = 0, stopsAway, distanceM }, now = Date.now()) {
@@ -500,7 +504,7 @@ var require_live = __commonJS({
         const s = clock(sched), e = clock(expected);
         return s == null || e == null ? null : clockDiff(s, e);
       }
-      function trainStatus(trains, { sched, arrive }) {
+      function trainStatus(trains, { sched, arrive }, now = Date.now()) {
         const dep = ukMinutes(sched), arr = ukMinutes(arrive);
         const same = (trains || []).filter((x) => clock(x.std) === dep);
         const off = (x) => {
@@ -510,13 +514,15 @@ var require_live = __commonJS({
         const t = same.sort((a, b) => off(a) - off(b))[0];
         if (!t) return null;
         const delayMin = t.cancelled ? null : boardDelay(t.std, t.etd);
+        const delayed = !t.cancelled && /^delayed$/i.test(t.etd || "");
         return {
           state: "train",
           sched,
           delayMin,
           arrDelayMin: t.cancelled ? null : boardDelay(t.sta, t.eta) ?? delayMin,
           eta: sched + (delayMin || 0) * 6e4,
-          delayed: !t.cancelled && /^delayed$/i.test(t.etd || ""),
+          delayed,
+          ...delayed && { atLeast: Math.max(0, Math.ceil((now - sched) / 6e4)) },
           cancelled: !!t.cancelled,
           reason: t.reason || null,
           platform: t.platform || null
@@ -554,8 +560,294 @@ var require_live = __commonJS({
   }
 });
 
+// odds.js
+var require_odds = __commonJS({
+  "odds.js"(exports, module) {
+    (function(root) {
+      "use strict";
+      const MIN = 6e4;
+      const ENOUGH = 60;
+      const UNKNOWN_GAP = 30;
+      const MAX_GAP = 180;
+      const MAX_MARGIN = 15;
+      const STEP = 0.25;
+      const MAX_ERR = 60;
+      const SAFE = 0.9, UNLIKELY = 0.5;
+      const LET_GO_MIN = 3;
+      const MAX_LEGS2 = 8, MAX_OPTIONS = 4;
+      const obj = (x) => x && typeof x === "object" ? x : {};
+      const own = (o, k) => o && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : void 0;
+      const num2 = (x, or) => typeof x === "number" && Number.isFinite(x) ? x : or;
+      const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+      const when = (t) => {
+        const v = typeof t === "string" ? Date.parse(t) : t instanceof Date ? t.getTime() : t;
+        return typeof v === "number" && Math.abs(v) <= 864e13 ? v : NaN;
+      };
+      const MEAN_ERR = { exact: 1.7, near: 2.5, timetable: 3, train: 1.5 };
+      const SCALE = { "0-5": 0.5, "5-10": 0.75, "10-20": 1, "20+": 1.4 };
+      function matchKind(m) {
+        if (m === "time" || m === "ref") return "exact";
+        if (m === "guess") return "near";
+        return own(MEAN_ERR, m) ? m : "timetable";
+      }
+      const aheadKey = (min) => {
+        const a = num2(min, 15);
+        return a < 5 ? "0-5" : a < 10 ? "5-10" : a < 20 ? "10-20" : "20+";
+      };
+      function builtIn(match, ahead) {
+        const b = MEAN_ERR[match] * (match === "timetable" ? 1 : SCALE[ahead]);
+        const q = [];
+        for (let i = 1; i <= 19; i++) {
+          const p = i / 20;
+          q.push(p === 0.5 ? 0 : p < 0.5 ? b * Math.log(2 * p) : -b * Math.log(2 - 2 * p));
+        }
+        return q;
+      }
+      function goodQuantiles(q) {
+        if (!Array.isArray(q) || q.length !== 19 || !q.every((x) => typeof x === "number" && Number.isFinite(x))) return null;
+        return q.map((x) => clamp(x, -MAX_ERR, MAX_ERR)).sort((a, b) => a - b);
+      }
+      function spreadFor(model, opts) {
+        const { match: m, aheadMin, route } = obj(opts);
+        const match = matchKind(m), ahead = aheadKey(aheadMin), key = `${match}|${ahead}`;
+        const table2 = obj(model).v === 1 ? model : null;
+        const line = String(typeof route === "string" || typeof route === "number" ? route : "").trim().toUpperCase();
+        for (const [source, cells] of [["route", own(own(table2, "routes"), line)], ["overall", own(table2, "cells")]]) {
+          const cell = own(cells, key), q = goodQuantiles(own(cell, "q"));
+          if (q && num2(cell.n, 0) >= ENOUGH) return { q, n: cell.n, source, estimate: false, match, ahead };
+        }
+        return { q: builtIn(match, ahead), n: 0, source: "estimate", estimate: true, match, ahead };
+      }
+      function curve(spread) {
+        const q = goodQuantiles(Array.isArray(spread) ? spread : obj(spread).q) || builtIn("exact", "10-20");
+        const lo = (q[1] - q[0]) / Math.LN2, hi = (q[18] - q[17]) / Math.LN2;
+        const at = (p) => {
+          if (p <= 0.05) return Math.max(-MAX_ERR, q[0] + lo * Math.log(Math.max(p, 1e-9) / 0.05));
+          if (p >= 0.95) return Math.min(MAX_ERR, q[18] - hi * Math.log(Math.max(1 - p, 1e-9) / 0.05));
+          const f = p * 20 - 1, i = Math.min(17, Math.floor(f));
+          return q[i] + (f - i) * (q[i + 1] - q[i]);
+        };
+        const below = (x) => {
+          if (x <= q[0]) return lo > 0 ? 0.05 * Math.exp((x - q[0]) / lo) : 0;
+          if (x > q[18]) return hi > 0 ? 1 - 0.05 * Math.exp((q[18] - x) / hi) : 1;
+          let i = 1;
+          while (q[i] < x) i++;
+          return (i + (x - q[i - 1]) / (q[i] - q[i - 1])) / 20;
+        };
+        return { at, below };
+      }
+      function evenly(c, n) {
+        const out = new Array(n);
+        for (let i = 0; i < n; i++) out[i] = c.at((i + 0.5) / n);
+        return out;
+      }
+      function catchChance(opts) {
+        const { spareMin, spread } = obj(opts);
+        return typeof spareMin !== "number" || Number.isNaN(spareMin) ? null : clamp(1 - curve(spread).below(-spareMin), 0, 1);
+      }
+      function leaveMargin(opts) {
+        const { gapMin, spread, walkMin } = obj(opts);
+        const known = typeof gapMin === "number" && gapMin > 0;
+        const gap = known ? clamp(gapMin, 1, MAX_GAP) : UNKNOWN_GAP;
+        const c = curve(spread), N = 400, e = evenly(c, N);
+        const after = new Array(N + 1).fill(0);
+        for (let i = N - 1; i >= 0; i--) after[i] = after[i + 1] + e[i];
+        const mean = after[0] / N;
+        const wait = (x, missed) => {
+          let a = 0, b = N;
+          while (a < b) {
+            const mid = a + b >> 1;
+            if (e[mid] < -x) a = mid + 1;
+            else b = mid;
+          }
+          return (after[a] + (N - a) * x + a * missed) / N;
+        };
+        const total = (m) => wait(m, wait(m + gap, Math.max(0, m + 2 * gap + mean)));
+        let best = 0, least = total(0);
+        const top = Math.min(MAX_MARGIN, gap);
+        for (let m = STEP; m <= top; m += STEP) {
+          const w = total(m);
+          if (w < least - 1e-9) {
+            least = w;
+            best = m;
+          }
+        }
+        const walk = num2(walkMin, -1);
+        return {
+          margin: best,
+          leaveBefore: walk >= 0 ? walk + best : null,
+          chance: clamp(1 - c.below(-best), 0, 1),
+          wait: least,
+          gap,
+          assumedGap: !known
+        };
+      }
+      const margins = /* @__PURE__ */ new Map();
+      function marginFor(gapMin, spread) {
+        const key = `${gapMin}|${spread.q.join()}`;
+        if (!margins.has(key)) {
+          if (margins.size > 100) margins.clear();
+          margins.set(key, leaveMargin({ gapMin, spread }).margin);
+        }
+        return margins.get(key);
+      }
+      function leaveTime(opts) {
+        const { due, walkSec, gapMin, match, route, model, plain } = obj(opts);
+        const walk = num2(walkSec, NaN), latest = when(due) - walk * 1e3;
+        if (!Number.isFinite(latest) || walk < 0) return null;
+        const gap = num2(gapMin, 0) > 0 ? gapMin : null;
+        const spread = spreadFor(model, { match, route, aheadMin: walk / 60 + 2 });
+        return { at: Math.min(latest - marginFor(gap, spread) * MIN, num2(plain, Infinity)), latest, gapMin: gap };
+      }
+      const leaveBy = (plan, now) => Math.max(plan.at, Math.min(now, plan.latest));
+      function leaveWhy(plan, plain, now) {
+        const inHand = plan ? Math.floor((plan.latest - leaveBy(plan, now)) / MIN + 1e-6) : 0;
+        if (inHand < 1 || !(Math.abs(plan.at - plain) >= MIN)) return "";
+        const left = `leaves ${inHand} min in hand`;
+        return plan.gapMin ? `Miss it and you're home ${Math.max(1, Math.round(plan.gapMin))} min later, so this ${left}` : `This ${left}`;
+      }
+      function connection(opts) {
+        const { arrive, depart, changeSec, arriveSpread, departSpread } = obj(opts);
+        const spareMin = (when(depart) - when(arrive)) / MIN - Math.max(0, num2(changeSec, 0)) / 60;
+        if (!Number.isFinite(spareMin)) return { chance: null, state: null, spareMin: null };
+        const d = curve(departSpread), N = 100;
+        let sum = 0;
+        for (const e of evenly(curve(arriveSpread), N)) sum += 1 - d.below(e - spareMin);
+        const chance = clamp(sum / N, 0, 1);
+        return { chance, state: chance >= SAFE ? "safe" : chance >= UNLIKELY ? "tight" : "unlikely", spareMin };
+      }
+      function random(seed) {
+        let a = seed >>> 0;
+        return () => {
+          a = a + 1831565813 | 0;
+          let t = Math.imul(a ^ a >>> 15, 1 | a);
+          t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+          return ((t ^ t >>> 14) >>> 0) / 4294967296;
+        };
+      }
+      function bell(z) {
+        const t = 1 / (1 + 0.2316419 * Math.abs(z));
+        const tail = 0.3989422804 * Math.exp(-z * z / 2) * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+        return z > 0 ? 1 - tail : tail;
+      }
+      const PER_RUN = 1 + MAX_LEGS2 * MAX_OPTIONS;
+      let luck = { key: "", z: null };
+      function luckFor(seed, runs) {
+        const key = `${seed}|${runs}`;
+        if (luck.key !== key) {
+          const r = random(seed), z = new Float64Array(runs * PER_RUN);
+          for (let i = 0; i < z.length; i++) z[i] = Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r());
+          luck = { key, z };
+        }
+        return luck.z;
+      }
+      function homeRange(opts) {
+        const { legs, start, walkHomeSec, correlation, seed, runs } = obj(opts);
+        if (!Array.isArray(legs) || !legs.length || legs.length > MAX_LEGS2) return null;
+        const ride = (x, or) => {
+          x = obj(x);
+          const depart = when(x.depart), home = when(x.home), arrive = Number.isFinite(home) ? home : when(x.arrive);
+          if (!(arrive >= depart)) return null;
+          return { depart, arrive, toHome: Number.isFinite(home), dep: curve(x.departSpread || or.departSpread), arr: curve(x.arriveSpread || or.arriveSpread || x.departSpread || or.departSpread) };
+        };
+        const plan = [];
+        for (const l of legs) {
+          const first = ride({ ...obj(l), home: void 0 }, {});
+          if (!first) return null;
+          const later = (Array.isArray(l.next) ? l.next : []).map((x) => ride(x, l)).filter((x) => x && x.depart > first.depart).sort((a, b) => a.depart - b.depart).slice(0, MAX_OPTIONS - 1);
+          plan.push({ change: Math.max(0, num2(l.changeSec, 0)) * 1e3, options: [first, ...later] });
+        }
+        const n = Math.round(clamp(num2(runs, 400), 50, 2e3));
+        const rho = clamp(num2(correlation, 0.3), 0, 1), shared = Math.sqrt(rho), alone = Math.sqrt(1 - rho);
+        const z = luckFor(num2(seed, 20261225), n), begin = when(start);
+        const tried = plan.map(() => 0), lost = plan.map(() => 0), ends = new Array(n);
+        let assumed = 0;
+        for (let run = 0; run < n; run++) {
+          const base = run * PER_RUN;
+          let t = begin, home = false, guessed = false;
+          for (let i = 0; i < plan.length && !home; i++) {
+            const { change, options } = plan[i];
+            const ready = Number.isFinite(t) ? t + change : -Infinity;
+            let got = false;
+            tried[i]++;
+            for (let k = 0; k < options.length && !got; k++) {
+              const o = options[k];
+              const p = bell(shared * z[base] + alone * z[base + 1 + i * MAX_OPTIONS + k]);
+              const leaves = o.depart + o.dep.at(p) * MIN;
+              if (leaves < ready) {
+                if (k === 0) lost[i]++;
+                continue;
+              }
+              t = Math.max(leaves + (o.arrive - o.depart) / 2, o.arrive + o.arr.at(p) * MIN);
+              home = o.toHome;
+              got = true;
+            }
+            if (!got) {
+              const o = options[options.length - 1], every = UNKNOWN_GAP * MIN;
+              t = o.arrive + Math.max(1, Math.ceil((ready - o.depart) / every)) * every;
+              home = o.toHome;
+              guessed = true;
+            }
+          }
+          if (guessed) assumed++;
+          ends[run] = t + (home ? 0 : Math.max(0, num2(walkHomeSec, 0)) * 1e3);
+        }
+        ends.sort((a, b) => a - b);
+        const pick = (p) => Math.round(ends[Math.min(n - 1, Math.floor(p * n))]);
+        return { typical: pick(0.5), late: pick(0.9), missed: lost.map((x, i) => tried[i] ? x / tried[i] : null), assumed: assumed / n, runs: n };
+      }
+      function boardingAdvice(options) {
+        const list = (Array.isArray(options) ? options : []).map((o) => ({ o, eta: when(obj(o).eta), home: when(obj(o).home) })).filter((x) => Number.isFinite(x.eta) && !x.o.cancelled).sort((a, b) => a.eta - b.eta);
+        if (!list.length) return { action: "none", take: null, skip: [], soonerMin: 0 };
+        const first = list[0];
+        const sure = (x) => x.o.live === true && matchKind(x.o.match) === "exact" && !x.o.stale && !x.o.held && x.o.last === false;
+        const better = (a, b) => b.home - a.home >= LET_GO_MIN * MIN;
+        const best = list.filter((x) => x.eta > first.eta && x.home >= x.eta && sure(x) && better(x, first)).sort((a, b) => a.home - b.home || a.eta - b.eta)[0];
+        const skip = best ? list.filter((x) => x.eta < best.eta && better(best, x)) : [];
+        if (!best || skip.some((x) => x.o.last !== false)) return { action: "first", take: first.o, skip: [], soonerMin: 0 };
+        return { action: "let-go", take: best.o, skip: skip.map((x) => x.o), soonerMin: Math.floor((first.home - best.home) / MIN) };
+      }
+      const SAY = [
+        [0, "very unlikely"],
+        [1 / 20, "1 in 20"],
+        [1 / 10, "1 in 10"],
+        [1 / 5, "1 in 5"],
+        [1 / 4, "1 in 4"],
+        [1 / 3, "1 in 3"],
+        [1 / 2, "about even"],
+        [2 / 3, "2 in 3"],
+        [3 / 4, "3 in 4"],
+        [4 / 5, "4 in 5"],
+        [9 / 10, "9 in 10"],
+        [19 / 20, "19 in 20"],
+        [1, "almost certain"]
+      ];
+      function words(chance) {
+        if (!(typeof chance === "number" && chance >= 0 && chance <= 1)) return "";
+        return SAY.reduce((a, b) => Math.abs(b[0] - chance) < Math.abs(a[0] - chance) ? b : a)[1];
+      }
+      function missWords(chance) {
+        const w = words(chance);
+        return !w ? "" : w === "about even" ? "about even odds of missing it" : /^\d/.test(w) ? `about ${w} to miss it` : `${w} to miss it`;
+      }
+      function learntFrom(models) {
+        let n = 0;
+        for (const m of Array.isArray(models) ? models : []) {
+          if (obj(m).v !== 1) continue;
+          for (const cells of [m.cells, ...Object.values(obj(m.routes))]) for (const c of Object.values(obj(cells))) if (num2(obj(c).n, 0) >= ENOUGH && goodQuantiles(c.q)) n = Math.max(n, c.n);
+        }
+        return n;
+      }
+      const api = { spreadFor, leaveMargin, leaveTime, leaveBy, leaveWhy, missWords, learntFrom, catchChance, connection, homeRange, boardingAdvice, words };
+      if (typeof module !== "undefined" && module.exports) module.exports = api;
+      else root.HomeOdds = api;
+    })(typeof self !== "undefined" ? self : exports);
+  }
+});
+
 // worker/src/index.js
 var import_live = __toESM(require_live(), 1);
+var import_odds = __toESM(require_odds(), 1);
 
 // worker/src/siri.js
 var BODS = "https://data.bus-data.dft.gov.uk/api/v1/datafeed/";
@@ -818,8 +1110,110 @@ async function checkVapid({ publicKey, privateKey, subject }) {
   return "ok";
 }
 
+// worker/src/spread.js
+var SPREAD_KV = "spread";
+var MAX_BYTES = 1e5;
+var MIN_KEY = 24;
+var MAX_ROUTES = 40;
+var CELL = /^(exact|near|timetable|train)\|(0-5|5-10|10-20|20\+)$/;
+var LINE = /^[A-Z0-9]{1,8}$/;
+var secret = (env) => typeof env.SPREAD_KEY === "string" ? env.SPREAD_KEY.trim() : "";
+var spreadReady = (env) => secret(env).length >= MIN_KEY && !!env.SUBS;
+async function spreadHealth(env) {
+  if (!secret(env)) return "off (SPREAD_KEY is not set)";
+  if (secret(env).length < MIN_KEY) return `off (SPREAD_KEY is shorter than ${MIN_KEY} characters)`;
+  if (!env.SUBS) return "off (no SUBS storage)";
+  try {
+    const t = await env.SUBS.get(SPREAD_KV, "json");
+    return t ? `ok, made ${t.made} from ${t.days} days` : "on, nothing received yet";
+  } catch {
+    return "on, but storage could not be read";
+  }
+}
+async function keyMatches(request, env) {
+  const given = /^Bearer (\S{1,512})$/.exec(request.headers.get("Authorization") || "")?.[1] || "";
+  const hash = async (s) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+  const [a, b] = await Promise.all([hash(given), hash(secret(env))]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+async function readLimited(request) {
+  if (Number(request.headers.get("Content-Length")) > MAX_BYTES) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader(), decoder = new TextDecoder();
+  let size = 0, text2 = "";
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) return text2 + decoder.decode();
+    size += value.byteLength;
+    if (size > MAX_BYTES) {
+      reader.cancel().catch(() => {
+      });
+      return null;
+    }
+    text2 += decoder.decode(value, { stream: true });
+  }
+}
+var isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var only = (o, keys) => Object.keys(o).every((k) => keys.includes(k));
+function checkCells(cells) {
+  if (!isObject(cells)) return "cells must be an object";
+  for (const [k, c] of Object.entries(cells)) {
+    if (!CELL.test(k)) return "unknown cell name";
+    if (!isObject(c) || !only(c, ["n", "q"])) return `${k}: needs n and q only`;
+    if (!Number.isInteger(c.n) || c.n < 1 || c.n > 1e7) return `${k}: n must be a whole number`;
+    if (!Array.isArray(c.q) || c.q.length !== 19 || !c.q.every((x) => Number.isFinite(x) && Math.abs(x) <= 180)) return `${k}: q must be 19 numbers of minutes`;
+    if (c.q.some((x, i) => i && x < c.q[i - 1])) return `${k}: q must not go down`;
+  }
+  return null;
+}
+function checkSpread(t) {
+  if (!isObject(t) || !only(t, ["v", "made", "days", "cells", "routes"])) return "needs v, made, days, cells and routes only";
+  if (t.v !== 1) return "v must be 1";
+  const made = typeof t.made === "string" && /^\d{4}-\d\d-\d\d$/.test(t.made) ? /* @__PURE__ */ new Date(`${t.made}T00:00:00Z`) : null;
+  if (!made || Number.isNaN(+made) || made.toISOString().slice(0, 10) !== t.made) return "made must be a date like 2026-12-25";
+  if (!Number.isInteger(t.days) || t.days < 1 || t.days > 366) return "days must be 1 to 366";
+  const bad = checkCells(t.cells);
+  if (bad) return bad;
+  if (!isObject(t.routes)) return "routes must be an object";
+  const lines = Object.keys(t.routes);
+  if (lines.length > MAX_ROUTES) return "too many routes";
+  for (const line of lines) {
+    if (!LINE.test(line)) return "route names must be capitals and digits, like Y1";
+    const wrong = checkCells(t.routes[line]);
+    if (wrong) return `a route: ${wrong}`;
+  }
+  return null;
+}
+async function putSpread(request, env, json2) {
+  const headers = { "Cache-Control": "no-store" };
+  if (!spreadReady(env)) return json2({ error: "learnt spreads are not set up on this worker" }, 501, headers);
+  if (!await keyMatches(request, env)) return json2({ error: "wrong key" }, 401, headers);
+  const text2 = await readLimited(request);
+  if (text2 == null) return json2({ error: "too large" }, 413, headers);
+  let table2;
+  try {
+    table2 = JSON.parse(text2);
+  } catch {
+    return json2({ error: "bad JSON" }, 400, headers);
+  }
+  const wrong = checkSpread(table2);
+  if (wrong) return json2({ error: wrong }, 400, headers);
+  await env.SUBS.put(SPREAD_KV, JSON.stringify(table2));
+  return json2({ ok: true, cells: Object.keys(table2.cells).length, routes: Object.keys(table2.routes).length }, 200, headers);
+}
+async function getSpread(url, env, json2, cors) {
+  if (!spreadReady(env)) return json2({ error: "learnt spreads are not set up on this worker" }, 501, cors);
+  const line = (url.searchParams.get("line") || "").trim().toUpperCase();
+  if (!LINE.test(line)) return json2({ error: "line must be a route number like Y1" }, 400, cors);
+  const t = await env.SUBS.get(SPREAD_KV, "json") || { v: 1, made: null, days: 0, cells: {}, routes: {} };
+  const routes = Object.hasOwn(t.routes, line) ? { [line]: t.routes[line] } : {};
+  return json2({ v: t.v, made: t.made, days: t.days, cells: t.cells, routes }, 200, { ...cors, "Cache-Control": "private, max-age=3600" });
+}
+
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-23a";
+var WORKER_VERSION = "2026-12-25c";
 var CACHE_SECONDS = 10;
 var TRAIN_CACHE_SECONDS = 30;
 var BACKUP_SECONDS = 300;
@@ -832,6 +1226,7 @@ var MAX_SUBS = 10;
 var MAX_LEGS = 6;
 var MAX_BODY = 4e5;
 var LOOKAHEAD_MIN = 90;
+var LATE_MIN = 45;
 var PUSH_HOSTS = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
 var index_default = {
   async fetch(request, env, ctx) {
@@ -847,14 +1242,17 @@ var index_default = {
     };
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     const isHealth = request.method === "GET" && (url.pathname === "/" || url.pathname === "/health");
-    if (!originOk && !isHealth) return json({ error: "origin not allowed" }, 403, cors);
+    const isUpload = request.method === "PUT" && url.pathname === "/spread";
+    if (!originOk && !isHealth && !isUpload) return json({ error: "origin not allowed" }, 403, cors);
     try {
+      if (isUpload) return await putSpread(request, env, json);
       if (request.method === "GET") {
         if (url.pathname === "/" || url.pathname === "/health") {
           return json(await health(env), 200, cors);
         }
         if (url.pathname === "/vehicles") return await vehiclesRoute(url, env, ctx, cors);
         if (url.pathname === "/trains") return await trainsRoute(url, env, ctx, cors);
+        if (url.pathname === "/spread") return await getSpread(url, env, json, cors);
         if (url.pathname === "/push/key") {
           if (!pushReady(env)) return json({ error: "push alerts are not set up on this worker" }, 501, cors);
           return json({ publicKey: vapid(env).publicKey }, 200, cors);
@@ -898,6 +1296,7 @@ async function health(env) {
     version: WORKER_VERSION,
     keyConfigured: checks.BODS_API_KEY,
     liveTrains: await checkRail(env),
+    learntSpread: await spreadHealth(env),
     pushConfigured: pushReady(env),
     checks,
     missing,
@@ -995,7 +1394,21 @@ function walkInfo(l) {
   return {
     leaveAt: Number.isFinite(l.leaveAt) ? l.leaveAt : null,
     walkMin: Number.isFinite(l.walkMin) && l.walkMin >= 0 && l.walkMin < 120 ? Math.round(l.walkMin) : null,
-    belled: l.belled === true
+    // Older copies of the app don't send these two; their reminders then come at the old time, as their screen says.
+    walkSec: Number.isFinite(l.walkSec) && l.walkSec >= 0 && l.walkSec < 7200 ? l.walkSec : null,
+    gapMin: Number.isFinite(l.gapMin) && l.gapMin > 0 ? Math.min(l.gapMin, 1440) : null,
+    // to the next one that would do
+    belled: l.belled === true,
+    told: toldInfo(l.told)
+  };
+}
+function toldInfo(t) {
+  const a = t && t.alert;
+  const known = a && ["late", "early", "ontime", "delayed", "gone", "cancelled"].includes(a.type);
+  return {
+    alert: known ? { type: a.type, delay: Number.isFinite(a.delay) ? a.delay : 0, early: a.early === true, recovered: a.recovered === true, delayed: a.delayed === true } : null,
+    leave: t && Number.isFinite(t.leave) ? t.leave : null,
+    off: !!t && t.off === true
   };
 }
 function cleanLeg(l) {
@@ -1014,6 +1427,8 @@ function cleanLeg(l) {
     at: l.at,
     ...walkInfo(l),
     offStop: str(l.offStop, 120) ? l.offStop : null,
+    withYou: l.withYou === true,
+    // you're at its stop or on it
     directionId: /^[01]$/.test(String(l.directionId ?? "")) ? String(l.directionId) : null,
     headsign: str(l.headsign, 120) ? l.headsign : null,
     profile: {
@@ -1072,13 +1487,22 @@ async function testRoute(body, env, cors) {
   if (!r.ok) return json({ error: `push service refused it (HTTP ${r.status}) ${r.reason}`.trim() }, 502, cors);
   return json({ ok: true }, 200, cors);
 }
+var LEAVE_CHECK_MIN = 20;
+async function leaveTimeFor(leg, { sched, eta, match, route }, learnt, now) {
+  const due = Number.isFinite(eta) ? eta : sched;
+  if (leg.walkSec == null || now < Math.min(due, sched) - leg.walkSec * 1e3 - LEAVE_CHECK_MIN * 6e4) return null;
+  const plain = leg.leaveAt + import_live.default.leaveShift(eta, sched);
+  const plan = import_odds.default.leaveTime({ due, walkSec: leg.walkSec, gapMin: leg.gapMin, match, route, model: await learnt(), plain });
+  return { ...plan, why: import_odds.default.leaveWhy(plan, plain, now) };
+}
 var fmt = (t) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }).format(new Date(t));
 async function runAlerts(env, now = Date.now()) {
   const summary = { subs: 0, tracked: 0, requests: 0, pushed: 0, removed: 0, saved: false };
   if (!pushReady(env) || !env.BODS_API_KEY) return summary;
   const subs = await loadSubs(env);
   const state = await env.SUBS.get(STATE_KEY, "json") || {};
-  let changed = false;
+  let changed = false, table2;
+  const learnt = () => table2 ||= env.SUBS.get(SPREAD_KV, "json").catch(() => null);
   const pushes = [];
   for (const [endpoint, s] of Object.entries(state)) {
     for (const [k, v] of Object.entries(s.mem)) if (now - v.at > MEM_HOURS * 36e5) {
@@ -1105,12 +1529,23 @@ async function runAlerts(env, now = Date.now()) {
     summary.subs++;
     const mine = state[sub.endpoint] ||= { mem: {}, lastLeave: 0, outbox: [] };
     for (const leg of sub.legs) {
+      const trip = import_live.default.tripKey(leg.key), { alert, leave, off } = leg.told || {};
+      const seen = (k, v) => {
+        if (v && !mine.mem[k]) {
+          mine.mem[k] = { ...v, at: now };
+          changed = true;
+          return true;
+        }
+      };
+      seen(trip, alert);
+      if (seen(`${trip}#leave`, leave && { type: "leave" })) mine.lastLeave = Math.max(mine.lastLeave, leave);
+      seen(offKey(leg), off && { type: "alight" });
       if (leg.kind === "train") {
         const late = mine.mem[`${import_live.default.tripKey(leg.key)}#arr`]?.delay || 0;
         if (leg.sched <= now + LOOKAHEAD_MIN * 6e4 && now <= leg.arrive + (late + 5) * 6e4) trainJobs.push({ sub, mine, leg });
         continue;
       }
-      const until = leg.profile.alightSched ? leg.profile.alightSched + 5 * 6e4 : leg.profile.boardSched + 2 * 6e4;
+      const until = leg.profile.alightSched ? leg.profile.alightSched + (mine.mem[offKey(leg)] ? 5 : LATE_MIN) * 6e4 : leg.profile.boardSched + 2 * 6e4;
       if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 6e4 || now > until) continue;
       const { profile, boardIdx, alightIdx } = import_live.default.restoreProfile(leg.profile);
       const onBoard = alightIdx > boardIdx && now >= leg.profile.boardSched - 2 * 6e4;
@@ -1138,16 +1573,28 @@ async function runAlerts(env, now = Date.now()) {
       const v = vehicles && import_live.default.matchVehicle(vehicles, { routeShortName: j.leg.line, directionId: j.leg.directionId, headsign: j.leg.headsign }, j.profile, now);
       const sure = v && (v.matchedBy === "time" || v.matchedBy === "ref");
       const st = sure ? import_live.default.liveStatus(j.profile, j.boardIdx, v, now) : null;
+      const near = v && !sure ? import_live.default.liveStatus(j.profile, j.boardIdx, v, now) : null;
       const quiet = !j.leg.belled && now - j.mine.lastLeave < import_live.default.LEAVE_QUIET_MS;
       if (j.leg.leaveAt && !j.mine.mem[`${import_live.default.tripKey(j.leg.key)}#leave`] && !quiet) {
-        const eta = st && st.state === "coming" ? st.eta : void 0;
-        const r2 = import_live.default.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
+        const { leaveAt, profile: { boardSched } } = j.leg;
+        const heldKey = `${import_live.default.tripKey(j.leg.key)}#held`, held = st?.state === "gone" ? null : j.mine.mem[heldKey];
+        const coming = st?.state === "coming";
+        const guess = !coming && !held && near?.state === "coming" ? near : null;
+        const eta = coming ? st.eta : held ? boardSched + held.delay * 6e4 : guess ? guess.eta : void 0;
+        const time = (eta2, match) => leaveTimeFor(j.leg, { sched: boardSched, eta: eta2, match, route: j.leg.line }, learnt, now);
+        const plan = await time(eta, coming || held ? "exact" : guess ? "near" : "timetable");
+        const r2 = import_live.default.leaveReminder({ leaveAt, boardSched, eta, held: !!held, at: guess ? Math.min(plan?.at ?? leaveAt, leaveAt) : plan?.at }, now);
+        const usual = coming ? Math.min(leaveAt, (await time(void 0, "timetable"))?.at ?? leaveAt) : leaveAt;
+        if (coming && now >= usual - 2 * 6e4 && now < r2.at - 3e4 && r2.at > usual && held?.delay !== st.delayMin) {
+          j.mine.mem[heldKey] = { delay: st.delayMin, at: now };
+          changed = true;
+        }
         if (r2.due) {
           j.mine.mem[`${import_live.default.tripKey(j.leg.key)}#leave`] = { type: "leave", at: now };
           j.mine.lastLeave = now;
           changed = true;
-          const delay = st && st.state === "coming" ? st.delayMin : 0;
-          const m2 = import_live.default.alertMessage("leave", delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
+          const delay = coming ? st.delayMin : held ? held.delay : 0;
+          const m2 = import_live.default.alertMessage("leave", delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin, why: plan?.why });
           queue(j.sub.endpoint, { title: m2.title, body: m2.body, tag: `${import_live.default.tripKey(j.leg.key)}#leave`, type: "leave" });
         }
       }
@@ -1171,7 +1618,7 @@ async function runAlerts(env, now = Date.now()) {
       }
       if (!st) continue;
       let cur = null;
-      if (st.state === "gone") cur = now < j.leg.profile.boardSched - 6e4 ? { state: "gone" } : null;
+      if (st.state === "gone") cur = !j.leg.withYou && now < j.leg.profile.boardSched - 6e4 ? { state: "gone" } : null;
       else if (st.state === "coming") cur = { state: "live", delay: st.delayMin, eta: st.eta };
       if (!cur) continue;
       const prev = j.mine.mem[import_live.default.tripKey(j.leg.key)] || null;
@@ -1185,7 +1632,7 @@ async function runAlerts(env, now = Date.now()) {
       queue(j.sub.endpoint, { title: m.title, body: m.body, tag: import_live.default.tripKey(j.leg.key), type: alert });
     }
   }
-  if (trainJobs.length && await checkTrains(env, trainJobs, queue, now, summary)) changed = true;
+  if (trainJobs.length && await checkTrains(env, trainJobs, queue, now, summary, learnt)) changed = true;
   if (changed) {
     await env.SUBS.put(STATE_KEY, JSON.stringify(state));
     summary.saved = true;
@@ -1227,7 +1674,7 @@ async function runAlerts(env, now = Date.now()) {
   return summary;
 }
 var offKey = (leg) => `${import_live.default.tripKey(leg.key)}|${leg.offStop || ""}#off`;
-async function checkTrains(env, jobs, queue, now, summary) {
+async function checkTrains(env, jobs, queue, now, summary, learnt) {
   let changed = false;
   const remember = (j, k, v) => {
     j.mine.mem[k] = { ...v, at: now };
@@ -1242,18 +1689,22 @@ async function checkTrains(env, jobs, queue, now, summary) {
       summary.requests++;
       boards.set(pair, fetchTrains(env, leg.from, leg.to).catch(() => null));
     }
-    const st = import_live.default.trainStatus(await boards.get(pair), leg);
+    const st = import_live.default.trainStatus(await boards.get(pair), leg, now);
     const send = (type, delay, info, tag2 = trip) => {
       const m = import_live.default.alertMessage(type, delay, { name: leg.name, at: leg.at, stop: leg.stop, walkMin: leg.walkMin, ...info });
       queue(j.sub.endpoint, { title: m.title, body: m.body, tag: tag2, type });
     };
+    const cancelled = st ? st.cancelled : j.mine.mem[trip]?.type === "cancelled";
     const quiet = !leg.belled && now - j.mine.lastLeave < import_live.default.LEAVE_QUIET_MS;
-    if (leg.leaveAt && !j.mine.mem[`${trip}#leave`] && !quiet && !st?.cancelled && import_live.default.leaveReminder({ leaveAt: leg.leaveAt, boardSched: leg.sched }, now).due) {
+    const wanted = leg.leaveAt && !j.mine.mem[`${trip}#leave`] && !quiet && !cancelled;
+    const plan = wanted ? await leaveTimeFor(leg, { sched: leg.sched, match: "train" }, learnt, now) : null;
+    if (wanted && import_live.default.leaveReminder({ leaveAt: leg.leaveAt, boardSched: leg.sched, at: plan?.at }, now).due) {
       remember(j, `${trip}#leave`, { type: "leave" });
       j.mine.lastLeave = now;
-      send("leave", 0, {}, `${trip}#leave`);
+      send("leave", 0, { why: plan?.why }, `${trip}#leave`);
     }
-    if (st && !st.cancelled && Number.isFinite(st.arrDelayMin) && st.arrDelayMin !== j.mine.mem[`${trip}#arr`]?.delay) remember(j, `${trip}#arr`, { delay: st.arrDelayMin });
+    const arrives = st && !st.cancelled ? st.arrDelayMin ?? st.atLeast : null;
+    if (Number.isFinite(arrives) && arrives !== j.mine.mem[`${trip}#arr`]?.delay) remember(j, `${trip}#arr`, { delay: arrives });
     const arrDelay = j.mine.mem[`${trip}#arr`]?.delay || 0;
     const known = j.mine.mem[trip];
     if (!j.mine.mem[`${offKey(leg)}`] && known?.type !== "cancelled") {
@@ -1270,7 +1721,7 @@ async function checkTrains(env, jobs, queue, now, summary) {
       if (plat) send("platform", 0, { platform: st.platform, was: plat }, `${trip}#plat`);
     }
     const prev = known || null;
-    const { alert, memory } = import_live.default.decideAlert(prev, st.cancelled ? { state: "cancelled" } : { state: "live", delay: st.delayMin }, j.sub.min);
+    const { alert, memory } = import_live.default.decideAlert(prev, { state: st.cancelled ? "cancelled" : st.delayed ? "delayed" : "live", delay: st.delayMin }, j.sub.min);
     if (memory !== prev) remember(j, trip, memory);
     if (alert) send(alert, st.delayMin, { due: fmt(st.eta) });
   }

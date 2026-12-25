@@ -21,9 +21,16 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   (`alightReminder`, with `alightingIndex` and the route copy reaching the get-off stop) and words them
   (`alertMessage`). `journeyOutlook` spots a late bus missing its connection; the app then asks the planner for the
   next way home from that stop (`findConnections`, `outlook`). The app keeps the journey you're on (`riding()`) watched until you arrive.
-- `sw.js`: offline shell, push handler, notification click. Bump `CACHE` when shell files change.
+- `odds.js`: how sure we are (`HomeOdds`; no DOM, shared with the Worker). `leaveTime` is the one sum for when to leave: due time minus walk
+  minus minutes in hand, more if missing it gets you home much later or the time is uncertain, and never later than the planner says. The ring, cards, alert and Worker reminder all use it;
+  the app sends `walkSec` and `gapMin` with the watch list. `leavePlan` in `app.js` keeps it steady (later only by a minute or more).
+  The planner (MOTIS) adds no slack of its own, but rounds the walk to the stop up to a whole minute (read in its source, not checked live).
+  `tightChange` warns of a change you may miss, and `findConnections` asks what follows it beforehand (at most 3 journeys, every 10 min).
+  `stopAdvice` is the one instruction at the stop. `learnSpreads` fetches `/spread` once a day per route; all works without it.
+- `sw.js`: offline shell, push handler, notification click. Files are served from one saved version, so phones only get a change
+  when `CACHE` is bumped, and show it the second time the app is opened. A test fails, with the fingerprint to paste, if you forget.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push
-  subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has two documents with one writer each:
+  subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has documents with one writer each:
   `subs` (phones) and `alert-state` (the cron: what's been alerted, plus failed pushes to retry). Keep it that way. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
@@ -31,9 +38,18 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   app; `stations.js` maps the planner's TIPLOC codes to CRS. `trainStatus` in `live.js` finds your train on the board.
   Without the key `/trains` answers 501 and the app shows timetable times. `/health` → `liveTrains` says if the key works.
   Built from other projects' code and fake boards: not yet checked against the real service or real planner stop ids.
+- `recorder/`: for the owner's Raspberry Pi (Docker). `recorder.py` polls BODS every 30 s into SQLite; `learner.py` runs nightly.
+  `learn.mjs` replays the recording through `live.js`, so the bus maths exists once; don't copy it into Python. Errors are actual minus
+  predicted, in minutes; `n` counts buses, not readings, and each bus weighs the same. Moments when the app still showed a bus that had
+  just gone count; a bus standing at the stop doesn't. Real config, `.env` and recordings are git-ignored: they'd show the owner's routes.
+- `worker/src/spread.js`: `PUT /spread` (from the Pi, secret `SPREAD_KEY`) and `GET /spread?line=X`. A third KV document, `spread`,
+  written only by the PUT. Without the secret both answer 501; `/health` → `learntSpread` says so.
 - `vendor/`: Leaflet 1.9.4, hosted here and loaded last so a slow site can't hold up the app.
-- `tests/`: run `npm install` once, then `npm test`. There are 59 Node tests, with the real Y1 trip as a
-  fixture; encryption is cross-checked with Mozilla `http_ece`.
+- Who notifies: the Worker, for a bus or train on the last watch list it accepted (`serverSends`); otherwise the app, which then
+  tells the Worker what it has said (`told`) so nothing is said twice. Bus cancellations are always the app's: the Worker can't see them.
+- `tests/`: run `npm install` once, then `npm test` (about 2 min). The real Y1 trip is a fixture. `app.test.mjs` runs the real
+  app in Chromium with everything faked, and is skipped without Playwright (local or global); encryption is cross-checked with
+  Mozilla `http_ece`. The recorder's Python tests run too (skipped without Python 3.11).
 
 ## Data quirks (already learned the hard way)
 - Transitous (`api.transitous.org/api/v1`) has mostly timetable data in the UK.

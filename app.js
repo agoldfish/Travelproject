@@ -15,6 +15,8 @@
   const ALERTED_KEY = 'hometime.alerted';
   const WATCH_KEY = 'hometime.watch';
   const PUSH_SYNC_KEY = 'hometime.pushSync';
+  const RIDE_KEY = 'hometime.riding';
+  const SPREAD_CACHE_KEY = 'hometime.spread';
   const STORE_KEY = 'hometime.from';
   const HOME_KEY = 'hometime.home';
 
@@ -43,6 +45,7 @@
     editing: 'from',   // which place the search box is setting
     lastFetch: 0,
     loading: false,
+    slower: [],          // journeys left out of the list: a later one gets you home sooner
     live: new Map(),     // "tripId|stopId" → live bus status
     ride: new Map(),     // same key → live status up to where you get off, for the bus you're on
   };
@@ -114,7 +117,7 @@
     return new Promise((resolve, reject) => {
       if (!('geolocation' in navigator)) return reject(new Error('No GPS on this device'));
       navigator.geolocation.getCurrentPosition(
-        (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, name: 'your location', source: 'gps' }),
+        (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy, name: 'your location', source: 'gps' }),
         (e) => reject(new Error(e.code === 1 ? 'Location permission denied' : 'Could not get your location')),
         { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
       );
@@ -158,6 +161,8 @@
       watchGps();
       nameFor(p).then((n) => { if (state.from === p) { p.name = n; $('fromName').textContent = n; } });
     } catch (e) {
+      // Often just the phone waking up: where you were a moment ago beats a place you once typed.
+      if (state.from && state.from.source !== 'manual') { watchGps(); refresh(true); return; }
       const saved = store.get();
       if (saved) { setFrom(saved); status(`${e.message} — using ${saved.name}`); }
       else if (!HOME) { promptForHome(); status(e.message + '. Search for home below.', true); }
@@ -250,9 +255,11 @@
         its.push(...(r.value.itineraries || []));
         direct.push(...(r.value.direct || []));
       }
-      state.all = dedupe(its);
+      state.all = dedupe([...its, ...stillComing(its)]);
       state.direct = direct[0] || null;
       state.lastFetch = Date.now();
+      const kept = new Set(state.all.map(itKey));
+      for (const k of steady.keys()) if (!kept.has(k)) steady.delete(k);
       status('');
       $('updated').textContent = `Updated ${fmtTime(new Date())}`;
       render();
@@ -270,6 +277,22 @@
     }
   }
 
+  /**
+   * The planner goes by the timetable, so it drops a late bus once its planned time has passed. These are the journeys
+   * it left out whose first bus is live, still on its way, and one you can get to in time.
+   */
+  function stillComing(its) {
+    const now = Date.now(), offered = new Set(its.map(itKey));
+    return state.all.filter((it) => {
+      const b = firstBus(it), ls = b && state.live.get(liveKey(b));
+      if (ls?.state !== 'coming' || ls.guess || offered.has(itKey(it))) return false;
+      // An old position can't show that the bus has gone by, so go by when it should have.
+      if (ls.stale && ls.sched + ls.delayMin * 60e3 < now - 60e3) return false;
+      const m = distM(state.from, { lat: b.from.lat, lon: b.from.lon });
+      return m <= 150 || m / 1.2 <= (ls.eta - now) / 1000 + 60;
+    });
+  }
+
   function dedupe(its) {
     const seen = new Map();
     for (const it of its) {
@@ -277,18 +300,20 @@
       if (!seen.has(key)) seen.set(key, it);
     }
     const list = [...seen.values()];
-    // drop journeys that leave earlier AND arrive later than another (strictly worse)
-    const keep = list.filter((a) => !list.some((b) => b !== a && new Date(b.startTime) >= new Date(a.startTime) && new Date(b.endTime) < new Date(a.endTime) && sameKind(a, b)));
+    // drop journeys that leave earlier AND arrive later than another (strictly worse), unless that one is cancelled
+    const keep = list.filter((a) => !list.some((b) => b !== a && !b.legs.some(isOff) && new Date(b.startTime) >= new Date(a.startTime) && new Date(b.endTime) < new Date(a.endTime) && sameKind(a, b)));
+    state.slower = list.filter((a) => !keep.includes(a));
     return keep.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
   }
   const hasRail = (it) => it.legs.some((l) => isRail(l.mode));
   const sameKind = (a, b) => hasRail(a) === hasRail(b);
 
+  const inFilter = (it) => state.filter === 'all' || hasRail(it) === (state.filter === 'train');
   function visible() {
     const now = Date.now() - 60_000;
     return state.all
-      .filter((it) => new Date(it.endTime) > now)
-      .filter((it) => state.filter === 'all' ? true : state.filter === 'train' ? hasRail(it) : !hasRail(it))
+      .filter((it) => +new Date(it.endTime) + Math.max(0, shiftOf(it)) > now)
+      .filter(inFilter)
       .slice(0, 6);
   }
 
@@ -310,12 +335,18 @@
     if (state.pick && at(state.pick) >= 0) return at(state.pick);
     if (rideKey) return 0;
     const here = departuresHere(list);
-    return Math.max(0, at(itKey(here.length ? here[0].it : nextJourney(list))));
+    return Math.max(0, at(itKey(here.length ? stopAdvice(list, here).main.it : nextJourney(list))));
   }
 
   /* ---------------- rendering ---------------- */
   function status(msg, err = false) {
     const s = $('status'); s.textContent = msg; s.classList.toggle('err', !!err);
+  }
+
+  /** One short line under the leave time (why then), or at the stop (which bus). */
+  function setWhy(text) {
+    const el = $('heroWhy');
+    if (el && el.textContent !== text) { el.textContent = text; el.hidden = !text; }
   }
 
   function setHero(label, big, sub, frac = 0, urgent = false, atStop = false) {
@@ -325,6 +356,7 @@
     // A clock time ("18:45") is wider than a countdown, so it gets a smaller size to fit the ring.
     $('heroBig').classList.toggle('clock', /^\d{2}:\d{2}$/.test($('heroBig').textContent));
     $('heroSub').textContent = sub || ' ';
+    setWhy('');
     $('ringFg').style.strokeDashoffset = String(326.7 * (1 - Math.max(0, Math.min(1, frac))));
     $('hero').classList.toggle('urgent', urgent);
   }
@@ -379,6 +411,8 @@
     updateBells();
     checkAlerts();
     tick();
+    learnSpreads();
+    findConnections().then(tickView);
     trackLive();
     trackTrains();
   }
@@ -405,7 +439,7 @@
       const dep = new Date(l.startTime);
       if (!isTransit(l.mode)) {
         const dist = l.distance ? ` · ${(l.distance / 1000).toFixed(1)} km` : '';
-        return `<li class="leg walk"><span class="what">Walk ${fmtDur(l.duration)}<span class="muted">${dist}</span> to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}</span><span class="when">${fmtTime(dep)}</span></li>`;
+        return `<li class="leg walk"><span class="what">Walk ${fmtDur(l.duration)}<span class="muted">${dist}</span> to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}</span><span class="when${l === it.legs[0] ? ' js-start' : ''}">${fmtTime(dep)}</span></li>`;
       }
       const d = delayInfo(l.from, 'departure');
       let tag;
@@ -423,9 +457,9 @@
     }).join('');
 
     const fb = firstBus(it);
-    return `<li class="card" data-key="${esc(itKey(it))}" data-start="${start.getTime()}" data-bus="${fb ? esc(liveKey(fb)) : ''}">
+    return `<li class="card" data-key="${esc(itKey(it))}" data-bus="${fb ? esc(liveKey(fb)) : ''}">
       <div class="card-top">
-        <div class="leave"><span class="js-leave">${leaveText(start)}</span><small>${fmtTime(start)} · ${fmtDur(total)} · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
+        <div class="leave"><span class="js-leave">${leaveText(start)}</span><small><span class="js-start">${fmtTime(start)}</span> · <span class="js-dur">${fmtDur(total)}</span> · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
         <div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${cancelled ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(end)}</span></span></div>
         <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about this journey"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg></button>
       </div>
@@ -436,10 +470,10 @@
   }
 
   /* ---- full view: the selected journey step by step, the others as one line each ---- */
-  const cardAttrs = (it) => { const fb = firstBus(it); return `data-start="${+new Date(it.startTime)}" data-bus="${fb ? esc(liveKey(fb)) : ''}"`; };
+  const cardAttrs = (it) => { const fb = firstBus(it); return `data-bus="${fb ? esc(liveKey(fb)) : ''}"`; };
   const homeByHTML = (it) => {
     const live = it.legs.some((l) => l.realTime);
-    return `<div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${it.legs.some((l) => l.cancelled) ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(new Date(it.endTime))}</span></span></div>`;
+    return `<div class="arrive"><small class="js-by">Home by</small><span class="t"><span class="chip js-chip" title="${it.legs.some((l) => l.cancelled) ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(new Date(it.endTime))}</span></span><small class="js-or" hidden></small></div>`;
   };
   const badgeHTML = (l) => `<span class="badge" style="background:${legColor(l)};color:${legText(l)}">${esc(legName(l))}</span>`;
   const BELL = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg>';
@@ -473,7 +507,7 @@
         if (l === last && out.length) continue; // the walk home is part of the last line
         if (riding || l.duration < 60) continue;
         const next = legs[i + 1];
-        const t = prevEnd ?? +new Date(l.startTime) + shiftOf(it);
+        const t = prevEnd ?? leaveAtOf(it);
         const spare = next && isTransit(next.mode) ? Math.floor((arrivalAt(next).t - t - l.duration * 1000) / 60000) : 0;
         out.push(step(t, t, `<b>${modeInfo(l.mode).label} ${fmtDur(l.duration)}</b>`, `to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}${spare >= 1 ? ` · ${spare} min in hand` : ''}`));
         continue;
@@ -548,12 +582,17 @@
     document.querySelectorAll('.card').forEach((el, i) => {
       const it = shown[i];
       if (!it) return;
-      const s = +el.dataset.start + liveShift(el.dataset.bus), out = outlook(it), e = out.end;
-      el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : rideKey && i === 0 ? (e ? toGoText(e) : 'On the way') : leaveText(new Date(s));
+      const s = leaveAtOf(it), out = outlook(it), e = out.end;
+      el.querySelector('.js-leave').textContent = cancelledFirst(it) && !(rideKey && i === 0) ? 'Cancelled' : state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : rideKey && i === 0 ? (e ? toGoText(e) : 'On the way') : leaveText(new Date(s));
+      el.querySelectorAll('.js-start').forEach((x) => { x.textContent = fmtTime(new Date(s)); }); // plain view
+      if (e && el.querySelector('.js-dur')) el.querySelector('.js-dur').textContent = fmtDur((e - s) / 1000);
       const homeBy = el.querySelector('.js-home');
       if (homeBy) homeBy.textContent = homeByText(out);
       const missed = el.querySelector('.js-missed');
-      if (missed) { missed.hidden = !out.missed; missed.textContent = out.missed ? missedText(out) : ''; }
+      const tight = tightChange(it), said = out.missed ? missedText(out) : tight ? tightText(tight) : '';
+      if (missed) { missed.hidden = !said; missed.textContent = said; missed.classList.toggle('tight', !out.missed); }
+      const or = el.querySelector('.js-or'), later = or && laterHome(it);
+      if (or) { el.querySelector('.js-by').textContent = later ? 'Home' : 'Home by'; or.hidden = !later; or.textContent = later ? `or ${fmtTime(new Date(later))}` : ''; }
       const dot = el.querySelector('.progress-dot');
       if (!dot) return;
       const now = Date.now();
@@ -572,8 +611,14 @@
     }
     if (showAtStop(list)) return;
     const next = nextJourney(list);
-    const sh = shiftOf(next);
-    const start = new Date(+new Date(next.startTime) + sh);
+    const ride = riding();
+    if (busGone(next) && !(ride && itKey(ride) === itKey(next))) { // nothing left that you can take
+      const l = next.legs.find((x) => isTransit(x.mode));
+      setHero(cancelledFirst(next) ? 'Cancelled' : 'Already gone', '–', `the ${legLabel(l)} from ${l.from.name}`);
+      $('homeBy').textContent = 'Home by –';
+      return;
+    }
+    const start = new Date(leaveAtOf(next));
     const m = minsUntil(start);
     const firstT = next.legs.find((l) => isTransit(l.mode));
     const ls = firstT && isBusLeg(firstT) ? state.live.get(liveKey(firstT)) : null;
@@ -590,7 +635,8 @@
     } else {
       setHero('Next trip', fmtTime(start), catchTxt, 0);
     }
-    $('homeBy').textContent = `Home by ${homeByText(outlook(next))}`;
+    setWhy(leaveWhy(next));
+    $('homeBy').textContent = homeByLine(next);
   }
 
   /* ---------------- the bus strip, and being on the bus (full view) ---------------- */
@@ -620,7 +666,7 @@
     const it = riding();
     if (!it || !ridingNow.seen || !state.from || state.from.source === 'manual') return null;
     const now = Date.now();
-    const l = it.legs.find((x) => isTransit(x.mode) && now >= +new Date(x.from.scheduledDeparture || x.startTime) - 60e3
+    const l = it.legs.find((x) => isTransit(x.mode) && (now >= +new Date(x.from.scheduledDeparture || x.startTime) - 60e3 || leftEarly(it, x))
       && now < +new Date(x.to.scheduledArrival || x.endTime) + Math.max(0, lateMs(x) || 0) + 2 * 60e3);
     if (!l) return null;
     if (distM(state.from, { lat: l.from.lat, lon: l.from.lon }) < 150) return null; // still at the stop
@@ -640,7 +686,7 @@
     const big = live ? (rl.stopsAway <= 1 ? 'Next' : `${rl.stopsAway}<small>stops</small>`) : m < 1 ? 'Now' : `${Math.ceil(m)}<small>min</small>`;
     const start = +new Date(l.from.scheduledDeparture || l.startTime);
     setHero(`You're on the ${legName(l)}`, big, `Get off at ${l.to.name}, about ${fmtTime(new Date(off))}`, (Date.now() - start) / Math.max(1, off - start), live ? rl.stopsAway <= 1 : m < 2, true);
-    $('homeBy').textContent = `Home by ${homeByText(outlook(it))}`;
+    $('homeBy').textContent = homeByLine(it);
     if (live) drawStrip(rl.strip, legName(l), `Near ${rl.strip.near}`, 'Get off here');
     return true;
   }
@@ -674,11 +720,47 @@
     return out.sort((x, y) => x.a.t - y.a.t);
   }
 
+  const BOTH_SOON_MS = 10 * 60e3; // two different buses this close together: worth saying either will do
+  let letGo = { key: '', off: 0 }; // the advice being shown, and when it was last taken back
+  /**
+   * Which one to take from the stop you're at: { main, text }. `main` is the one the header is about, normally the
+   * soonest. HomeOdds decides, and only lets one go for a bus we're sure of. Full view only.
+   */
+  function stopAdvice(list, here = departuresHere(list)) {
+    if (!TIMELINE || !here.length) return { main: here[0], text: '' };
+    const now = Date.now(), others = [...list, ...state.slower];
+    const slow = departuresHere(state.slower).filter((x) => !here.some((y) => y.l.tripId === x.l.tripId));
+    const all = [...here, ...slow].sort((x, y) => x.a.t - y.a.t);
+    const options = all.map((x) => ({
+      x, eta: x.a.t, home: outlook(x.it).end, match: x.a.ls ? (x.a.ls.guess ? 'near' : 'exact') : 'timetable',
+      live: x.a.src === 'live' && !tightChange(x.it), stale: !!x.a.ls?.stale, held: !!x.a.ls?.held,
+      // Only `false` counts as knowing there's another way home after it.
+      last: !others.some((o) => !busGone(o) && outlook(o).end && plainLeave(o) >= x.a.t && o.legs.find((y) => isTransit(y.mode))?.tripId !== x.l.tripId), // another journey on this same bus is no help
+    })).filter((o) => o.home);
+    const adv = HomeOdds.boardingAdvice(options), name = (o) => legName(o.x.l);
+    if (adv.action === 'let-go') {
+      const key = adv.take.x.l.tripId;
+      if (letGo.key === key || now - letGo.off > 2 * 60e3) { // once taken back, not straight back again
+        letGo.key = key;
+        const names = [...new Set(adv.skip.map(name))];
+        const same = names.includes(name(adv.take)); // two buses with one number: tell them apart by time
+        const skip = same ? `the ${fmtTime(new Date(adv.skip[0].eta))} ${name(adv.skip[0])}` : `the ${names.join(' and the ')}`;
+        const take = same ? `the ${fmtTime(new Date(adv.take.eta))}` : `the ${name(adv.take)}`;
+        return { main: adv.take.x, text: `Let ${skip} go: ${take} gets you home ${adv.soonerMin} min sooner`, letGo: true };
+      }
+    } else if (letGo.key) letGo = { key: '', off: now };
+    const near = options.filter((o) => here.includes(o.x) && o.eta - here[0].a.t <= BOTH_SOON_MS);
+    const either = adv.action === 'first' && adv.take.x === here[0] && new Set(near.map(name)).size > 1;
+    return { main: here[0], text: either ? 'Take whichever comes first' : '' };
+  }
+
   /** If you're at the stop, show the most accurate arrival for it in the big ring. Returns true if shown. */
   function showAtStop(list) {
     const here = departuresHere(list);
     if (!here.length) return false;
-    const [{ it, l, a }, ...more] = here;
+    const advice = stopAdvice(list, here);
+    const { it, l, a } = advice.main;
+    const more = advice.text ? [] : here.slice(1); // the advice already says what else is coming
     const now = Date.now();
     const m = (a.t - now) / 60000;
     const name = legName(l);
@@ -698,7 +780,8 @@
     setHero(`At ${l.from.name}`, big, `${name} · ${detail}`, 1 - Math.max(0, m) / 15, m < 1, true);
     if (a.src === 'live') drawStrip(a.ls.strip, name, awayText(a.ls), `Your stop, due ${fmtTime(new Date(a.t))}`);
     const then = more[0] ? ` · then ${legName(more[0].l)} ${fmtTime(new Date(more[0].a.t))}` : '';
-    $('homeBy').textContent = `Home by ${homeByText(outlook(it))}${then}`;
+    setWhy(advice.text);
+    $('homeBy').textContent = `${homeByLine(it)}${then}`;
     return true;
   }
 
@@ -717,7 +800,7 @@
   function laJourney(list) {
     if (!list.length || !state.from || !HOME || atHome()) return null;
     const here = departuresHere(list);
-    if (here.length) return { it: here[0].it, l: here[0].l, a: here[0].a, atStop: true };
+    if (here.length) return { ...stopAdvice(list, here).main, atStop: true };
     const it = nextJourney(list);
     const l = it && it.legs.find((x) => isTransit(x.mode));
     if (!l || +new Date(it.endTime) < Date.now()) return null;
@@ -728,7 +811,7 @@
     const { it, l, a, atStop } = j;
     const now = Date.now();
     const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
-    const leaveAt = +new Date(it.startTime) + shiftOf(it);
+    const leaveAt = leaveAtOf(it);
     let status;
     if (l.cancelled || trainNow(l)?.cancelled) status = 'cancelled';
     else if (ls?.state === 'gone') status = 'gone';
@@ -781,15 +864,61 @@
     laSent = { id: msg.id, json: key };
   }
 
+  /* ---------------- when to leave ----------------
+   * HomeOdds.leaveTime does the sum, here and in the Worker. This finds what it needs and keeps the answer steady.
+   */
+  const steady = new Map(); // itKey → { at, gap } as last shown, and when we first had one (since)
+  /** How many minutes later you'd be home if you missed this journey's bus and took the best one after it, or null if that isn't known. */
+  function gapAfter(it, l) {
+    const t = arrivalAt(l).t, home = outlook(it).end;
+    if (!home) return null;
+    let best = Infinity;
+    for (const other of state.all) {
+      const b = other.legs.find((x) => isTransit(x.mode));
+      if (!b || b.tripId === l.tripId || !inFilter(other) || busGone(other)) continue;
+      const wait = arrivalAt(b).t - t, end = outlook(other).end;
+      if (end && wait > 0 && distM(l.from, b.from) / 1.2 <= wait / 1000) best = Math.min(best, (end - home) / 60e3);
+    }
+    return best < Infinity ? Math.max(1, Math.round(best)) : null;
+  }
+  /** { at, latest, gapMin, match } for a journey that starts with a walk to a stop, else null. */
+  function leavePlan(it) {
+    const l = it.legs.find((x) => isTransit(x.mode)), walk = it.legs[0];
+    if (!l || walk.mode !== 'WALK' || walk.duration < 60) return null;
+    const key = itKey(it), was = steady.get(key);
+    let gap = gapAfter(it, l);
+    if (was?.gap && gap && Math.abs(gap - was.gap) < 2) gap = was.gap;
+    const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
+    const live = ls?.state === 'coming' ? ls : null;
+    const match = isRail(l.mode) ? 'train' : live ? (live.guess ? 'near' : 'exact') : 'timetable';
+    const sched = +new Date(l.from.scheduledDeparture || l.startTime);
+    const plan = HomeOdds.leaveTime({ due: live ? live.eta : sched, walkSec: walk.duration, gapMin: gap, match, route: l.routeShortName, model: spreadModel(l), plain: plainLeave(it) });
+    if (!plan) return null;
+    // Earlier at once, but later only by a minute or more, so the countdown doesn't wobble.
+    if (was && plan.at > was.at && plan.at < was.at + 60e3) plan.at = was.at;
+    steady.set(key, { at: plan.at, gap, since: was?.since ?? Date.now() });
+    return { ...plan, match };
+  }
+  /** What today's timetable and live times alone would say, and the time to leave for journeys with no walk. */
+  const plainLeave = (it) => +new Date(it.startTime) + shiftOf(it);
+  /** When to leave (ms). Never in the past while walking would still get you there. */
+  function leaveAtOf(it) {
+    const p = leavePlan(it);
+    return p ? HomeOdds.leaveBy(p, Date.now()) : plainLeave(it);
+  }
+  const leaveWhy = (it) => HomeOdds.leaveWhy(leavePlan(it), plainLeave(it), Date.now());
+
   const shiftOf = (it) => { const b = firstBus(it); return b ? liveShift(liveKey(b)) : 0; };
   /** You can't take this one: its first bus has gone, or its first bus or train is cancelled. */
   const busGone = (it) => {
-    const b = firstBus(it), first = it.legs.find((l) => isTransit(l.mode));
-    return (b && state.live.get(liveKey(b))?.state === 'gone') || !!first?.cancelled || !!(first && trainNow(first)?.cancelled);
+    const b = firstBus(it);
+    return (b && state.live.get(liveKey(b))?.state === 'gone') || cancelledFirst(it);
   };
+  const isOff = (l) => !!(l.cancelled || trainNow(l)?.cancelled);
+  const cancelledFirst = (it) => { const l = it.legs.find((x) => isTransit(x.mode)); return !!l && isOff(l); };
   /** The journey the countdown is for: the first one you can still make. */
   function nextJourney(list = visible()) {
-    return list.find((it) => !busGone(it) && minsUntil(new Date(+new Date(it.startTime) + shiftOf(it))) > -0.5) || list[0];
+    return list.find((it) => !busGone(it) && minsUntil(leaveAtOf(it)) > -0.5) || list.find((it) => !busGone(it)) || list[0];
   }
 
   /* ---------------- sky ---------------- */
@@ -869,9 +998,9 @@
   function legDelay(l, guesses = false) {
     if (l.cancelled) return { cancelled: true };
     const tr = trainNow(l);
-    if (tr) return tr.cancelled ? { cancelled: true } : tr.delayMin == null ? null : { dep: tr.delayMin * 60e3, arr: tr.arrDelayMin * 60e3 };
+    if (tr) return tr.cancelled ? { cancelled: true } : tr.arrDelayMin == null ? null : { dep: tr.delayMin == null ? null : tr.delayMin * 60e3, arr: tr.arrDelayMin * 60e3 };
     if (!isBusLeg(l)) return null;
-    const ls = state.live.get(liveKey(l));
+    const ls = state.ride.has(liveKey(l)) ? null : state.live.get(liveKey(l)); // on board, its status at your stop is out of date
     if (ls?.state === 'coming') return ls.guess && !guesses ? null : ls.eta - ls.sched;
     return lastDelay.get(liveKey(l)) ?? null;
   }
@@ -881,18 +1010,72 @@
     return Number.isFinite(n) ? n : null;
   }
   const onwardKey = (it, missed) => `${itKey(it)}|${missed.leg.tripId}`;
-  /** { end, missed, next, looking }: when you'll really be home. `end` is null if you miss a connection and no later one is known. */
+  /** A train that's "Delayed" with no time given, so nobody knows when it gets in. */
+  const noTime = (legs) => legs.some((l) => { const t = trainNow(l); return t?.delayed && t.arrDelayMin == null; });
+  /** { end, missed, next, looking }: when you'll really be home. `end` is null if that isn't known: you miss a connection and there's no later one, or a train is delayed with no time given. */
   function outlook(it) {
     const o = HomeLive.journeyOutlook(it.legs, legDelay);
     if (!o.missed) {
       // A best-match bus is good enough to move the time, but not to say you'll miss a connection.
       const g = HomeLive.journeyOutlook(it.legs, (l) => legDelay(l, true));
-      return g.missed ? o : g;
+      const best = g.missed ? o : g;
+      return noTime(it.legs) ? { ...best, end: null } : best;
     }
     const found = onward.get(onwardKey(it, o.missed));
     // Don't offer an answer that the bus has since become too late for.
     const next = found?.options.find((x) => +new Date(x.startTime) >= o.missed.arrive - 60e3 && !x.legs.some((l) => l.cancelled || trainNow(l)?.cancelled)) || null;
-    return { ...o, next, looking: !next && !!o.missed.from && (!found || found.busy), end: next ? +new Date(next.endTime) : null };
+    return { ...o, next, looking: !next && !!o.missed.from && (!found || found.busy), end: next && !noTime(next.legs) ? +new Date(next.endTime) : null };
+  }
+  /**
+   * The change you're most likely to miss, if it's worth saying so: { from, leg, miss, state, next }, else null.
+   * `next` is the way home from there if you do miss it, once the planner has told us.
+   */
+  const risky = new Map(); // onwardKey → the chance last shown, so the words don't flicker
+  function tightChange(it) {
+    if (outlook(it).missed) return null;
+    const rides = it.legs.filter((l) => isTransit(l.mode)), late = legDelays(it.legs), now = Date.now();
+    const spread = (l, t, live) => HomeOdds.spreadFor(spreadModel(l), { match: isRail(l.mode) ? 'train' : live, route: l.routeShortName, aheadMin: (t - now) / 60e3 });
+    let worst = null;
+    for (let i = 1; i < rides.length; i++) {
+      const from = rides[i - 1], leg = rides[i];
+      const off = +new Date(from.to.scheduledArrival || from.endTime) + Math.max(0, late.get(from)), dep = arrivalAt(leg);
+      if (dep.t < now) continue;
+      const seen = state.live.get(liveKey(from)), known = lateMs(from) != null;
+      const c = HomeOdds.connection({
+        arrive: off, depart: dep.t, changeSec: walkBetween(it.legs, from, leg) / 1000,
+        arriveSpread: spread(from, off, !known ? 'timetable' : seen?.state === 'coming' && seen.guess ? 'near' : 'exact'),
+        departSpread: spread(leg, dep.t, dep.src === 'live' ? (dep.ls.guess ? 'near' : 'exact') : 'timetable'),
+      });
+      if (c.chance == null) continue;
+      const key = onwardKey(it, { leg });
+      let miss = 1 - c.chance;
+      const was = risky.get(key);
+      if (c.state === 'safe' && !(was && miss > 0.07)) { risky.delete(key); continue; }
+      if (was && Math.abs(miss - was) < 0.05) miss = was;
+      risky.set(key, miss);
+      if (!worst || miss > worst.miss) worst = { from, leg, miss, depart: dep.t, arrive: dep.t - walkBetween(it.legs, from, leg) + 60e3 };
+    }
+    if (!worst) return null;
+    // Only a bus or train that goes after the one you'd miss.
+    const next = onward.get(onwardKey(it, worst))?.options.find((x) => {
+      const l = x.legs.find((y) => isTransit(y.mode));
+      return !x.legs.some(isOff) && (!l || +new Date(l.startTime) > worst.depart);
+    }) || null;
+    return { ...worst, next, state: worst.miss > 0.5 ? 'unlikely' : 'tight' };
+  }
+  function tightText(r) {
+    const l = r.next?.legs.find((x) => isTransit(x.mode));
+    const next = !r.next ? '' : ` Next is ${l ? `the ${fmtTime(new Date(l.from.scheduledDeparture || l.startTime))}` : 'a walk'}, home ${fmtTime(new Date(r.next.endTime))}.`;
+    return `${r.state === 'tight' ? 'Tight' : 'Unlikely'} change: ${HomeOdds.missWords(r.miss)}.${next}`;
+  }
+  /** When you'd be home (ms) if you miss a tight change, or null if that's not later or not known. */
+  function laterHome(it) {
+    const end = outlook(it).end, next = tightChange(it)?.next;
+    return next && end && +new Date(next.endTime) >= end + 60e3 ? +new Date(next.endTime) : null;
+  }
+  function homeByLine(it) {
+    const o = outlook(it), later = TIMELINE ? laterHome(it) : null;
+    return later ? `Home ${homeByText(o)}, or ${fmtTime(new Date(later))} if you miss the change` : `Home by ${homeByText(o)}`;
   }
   const homeByText = (o) => (o.end ? fmtTime(new Date(o.end)) : '–');
   const legLabel = (l) => `${fmtTime(new Date(l.from.scheduledDeparture || l.startTime))} ${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
@@ -902,14 +1085,25 @@
     if (o.looking) return `${lost} Looking for the next one…`;
     if (!o.next) return `${lost} No later connection found.`;
     const l = o.next.legs.find((x) => isTransit(x.mode));
-    return `${lost} ${l ? `Next: ${legLabel(l)} from ${l.from.name}${trainNow(l)?.platform || l.from.track ? `, plat ${trainNow(l)?.platform || l.from.track}` : ''}` : 'Walk from there'}, home by ${fmtTime(new Date(o.end))}.`;
+    return `${lost} ${l ? `Next: ${legLabel(l)} from ${l.from.name}${trainNow(l)?.platform || l.from.track ? `, plat ${trainNow(l)?.platform || l.from.track}` : ''}` : 'Walk from there'}, home by ${homeByText(o)}.`;
   }
+  /** The journeys you could take, and the one you're on: its connections still matter. */
+  function withRide() {
+    const r = riding(), list = visible();
+    return r && !list.some((it) => itKey(it) === itKey(r)) ? [r, ...list] : list;
+  }
+  const TIGHT_ASKS = 3; // look up what follows a tight change for this many journeys, soonest first
   async function findConnections() {
-    await Promise.all(visible().map(async (it) => {
-      const { missed } = HomeLive.journeyOutlook(it.legs, legDelay);
+    let asks = 0;
+    await Promise.all(withRide().map(async (it) => {
+      const out = HomeLive.journeyOutlook(it.legs, legDelay).missed;
+      const missed = out || (asks < TIGHT_ASKS && tightChange(it));
       if (!missed?.from) return;
+      if (!out) asks++;
       const key = onwardKey(it, missed), had = onward.get(key), now = Date.now();
-      if (had && (had.busy || (Math.abs(had.arrive - missed.arrive) < 60e3 && now - had.at < 3 * 60e3))) return;
+      // A change you may yet make is only worth asking about now and then.
+      const [moved, age] = out ? [60e3, 3 * 60e3] : [5 * 60e3, 10 * 60e3];
+      if (had && (had.busy || (Math.abs(had.arrive - missed.arrive) < moved && now - had.at < age))) return;
       const entry = { arrive: missed.arrive, at: now, busy: true, options: had?.options || [] };
       onward.set(key, entry);
       const s = missed.from.to;
@@ -920,9 +1114,38 @@
         entry.busy = false;
       } catch { onward.delete(key); /* planner trouble: still looking, ask again next time round */ }
     }));
-    for (const [k, v] of onward) if (Date.now() - v.at > 3600e3) onward.delete(k);
+    for (const [k, v] of onward) if (Date.now() - v.at > 3600e3) { onward.delete(k); risky.delete(k); }
   }
 
+
+  /* ---------------- learnt spreads ----------------
+   * How far out times usually are, learnt by the Pi and served by the Worker, asked for at most once a day per route.
+   * Without it (no Pi, no Worker, offline) HomeOdds uses its built-in estimates and nothing else changes.
+   */
+  let spreads = null; // line → { at, model }
+  const spreadLine = (l) => (isBusLeg(l) ? l.routeShortName.trim().toUpperCase() : '');
+  const learnt = () => (spreads ||= readJSON(SPREAD_CACHE_KEY, {}) || {});
+  const spreadModel = (l) => learnt()[spreadLine(l)]?.model || null;
+  async function learnSpreads() {
+    if (!proxyUrl) return;
+    const now = Date.now(), lines = new Set(withRide().flatMap((it) => it.legs).map(spreadLine));
+    const due = [...lines].filter((x) => /^[A-Z0-9]{1,8}$/.test(x) && !(now - learnt()[x]?.at < 24 * 3600e3));
+    if (!due.length) return;
+    for (const line of due) spreads[line] = { ...spreads[line], at: now }; // before asking, so it's only asked once
+    await Promise.all(due.map(async (line) => {
+      try {
+        const m = await getJSON(`${proxyBase()}/spread?line=${line}`, undefined, 10000);
+        if (m?.v === 1) spreads[line].model = m;
+      } catch { /* keep the last one, and ask again tomorrow */ }
+    }));
+    for (const [k, v] of Object.entries(spreads)) if (now - v.at > 30 * 24 * 3600e3) delete spreads[k];
+    writeJSON(SPREAD_CACHE_KEY, spreads);
+    showLearnt();
+  }
+  function showLearnt() {
+    const n = HomeOdds.learntFrom(Object.values(learnt()).map((x) => x?.model));
+    if ($('oddsNote')) $('oddsNote').textContent = n ? `Odds learned from ${n} buses` : 'Odds are estimates until your Pi has recorded enough buses';
+  }
 
   const profiles = new Map(); // tripId → Promise<profile>
   const lastDelay = new Map(); // leg key → last live delay in ms (used once you're on board)
@@ -945,16 +1168,16 @@
       const now = Date.now();
       const legs = [];
       const seen = new Set();
-      for (const it of visible()) {
+      for (const it of withRide()) {
         for (const l of it.legs) {
           if (!isBusLeg(l) || seen.has(liveKey(l))) continue;
           const dep = +new Date(l.from.scheduledDeparture || l.startTime);
-          if (dep < now - 10 * 60e3 || dep > now + 90 * 60e3) continue;
+          if ((dep < now - 10 * 60e3 && state.live.get(liveKey(l))?.state !== 'coming') || dep > now + 90 * 60e3) continue;
           seen.add(liveKey(l)); legs.push(l);
         }
       }
       // The bus you're on is followed to where you get off.
-      const rides = (riding()?.legs || []).filter((l) => isBusLeg(l) && +new Date(l.from.scheduledDeparture || l.startTime) < now + 2 * 60e3
+      const rides = (riding()?.legs || []).filter((l) => isBusLeg(l) && (+new Date(l.from.scheduledDeparture || l.startTime) < now + 2 * 60e3 || leftEarly(riding(), l))
         && now < +new Date(l.to.scheduledArrival || l.endTime) + Math.max(0, lateMs(l) || 0) + 5 * 60e3);
       const jobs = (await Promise.allSettled([...legs.map((l) => ({ l })), ...rides.map((l) => ({ l, ride: true }))].map(async ({ l, ride }) => {
         const profile = await getProfile(l);
@@ -1039,7 +1262,7 @@
     const now = Date.now();
     if (!proxyUrl || !HOME || now < railOffUntil || (document.hidden && !alertPrefs.on)) return;
     const pairs = new Map(), seen = new Set();
-    for (const it of visible()) {
+    for (const it of withRide()) {
       const plans = [it, outlook(it).next].filter(Boolean);
       for (const l of plans.flatMap((p) => p.legs)) {
         if (!isTrain(l) || seen.has(liveKey(l))) continue;
@@ -1171,6 +1394,7 @@
   function legNow(l) {
     const tr = trainNow(l);
     if (l.cancelled || tr?.cancelled) return { state: 'cancelled' };
+    if (tr?.delayed) return { state: 'delayed' };
     if (tr) return Number.isFinite(tr.delayMin) ? { state: 'live', delay: tr.delayMin, eta: tr.eta } : null;
     const sched = +new Date(l.from.scheduledDeparture || l.startTime);
     if (isBusLeg(l)) {
@@ -1191,7 +1415,8 @@
     const out = [];
     if (list.length) {
       const next = riding() && ridingNow.seen ? null : nextJourney(list); // on a bus: later ones don't matter
-      out.push(...list.filter((it) => it === next || watched.has(itKey(it))));
+      const advised = letGo.key && next ? stopAdvice(list) : null;
+      out.push(...list.filter((it) => it === next || (advised?.letGo && it === advised.main.it) || watched.has(itKey(it))));
     }
     // The journey you're on stays watched until you arrive, even after re-planning from the bus.
     const r = riding();
@@ -1203,15 +1428,26 @@
    * When the countdown moves on from a journey because its start time has passed, assume you took it,
    * and keep it until 10 minutes after it should arrive. Used for "get off soon".
    */
-  let ridingNow = null;   // { it, until }
+  let ridingNow = readJSON(RIDE_KEY, null);   // { it, until, … }, saved because iOS often restarts the app mid-journey
+  function setRiding(r) { ridingNow = r; writeJSON(RIDE_KEY, r); }
   let lastNext = null;
   function riding() {
-    if (ridingNow && Date.now() > ridingNow.until) ridingNow = null;
+    // If it has got later since you boarded, keep it for longer.
+    if (ridingNow && Date.now() > Math.max(ridingNow.until, (outlook(ridingNow.it).end || 0) + 10 * 60e3)) setRiding(null);
     return ridingNow ? ridingNow.it : null;
   }
   let waitingAt = null;   // { it, l, at } the bus you're standing at the stop for, and when we last saw that
   /** A live position recent enough to compare with where you are now. */
   const freshRide = (rl) => rl?.state === 'coming' && !rl.stale && Date.now() - rl.at < 60e3;
+  /** The bus you set off on (not one you change to) has gone from your stop, perhaps before its time. */
+  const leftEarly = (it, l) => firstBus(it) === l && state.live.get(liveKey(l))?.state === 'gone';
+  const BOARDING_MS = 3 * 60e3; // after you were last seen at the stop, how long to allow for working out if you got on
+  /** You're at the stop for this bus or have only just left it, or it's the one you set off on: no news that it has gone. */
+  function withYou(l) {
+    const r = riding() && ridingNow.seen && ridingNow.it.legs.find((x) => isTransit(x.mode));
+    const w = waitingAt && Date.now() - waitingAt.at < BOARDING_MS && waitingAt.l;
+    return [r, w].some((x) => x && alertKey(x) === alertKey(l));
+  }
   /** With the bus: it has left your boarding stop, so have you, and its fresh live position is close to yours. */
   function withBus() {
     const it = riding();
@@ -1228,24 +1464,33 @@
     // (Being past your leave time only suggests you're on it, so keep looking until you've been seen at a stop.)
     riding();
     // Checked first: at the next stop along, the same bus shows up as one you could catch there.
-    if (waitingAt && state.from && !ridingNow?.seen) {
-      const { it, l } = waitingAt;
+    // A rough position (over 100 m out) can't show that you've moved.
+    if (waitingAt && state.from && !(state.from.accuracy > 100) && !ridingNow?.seen) {
+      const { it, l, at } = waitingAt;
       const stop = { lat: l.from.lat, lon: l.from.lon };
       const live = state.live.get(liveKey(l));
-      if (distM(state.from, stop) > 150) {
-        const dep = live?.state === 'coming' && !live.stale ? live.eta : +new Date(l.from.scheduledDeparture || l.startTime);
-        if (now >= dep - 60e3 && now < +new Date(it.endTime) + 10 * 60e3) {
-          ridingNow = { it, until: (outlook(it).end || +new Date(it.endTime)) + 10 * 60e3, seen: true };
+      const away = distM(state.from, stop);
+      if (away > 150) {
+        const coming = live?.state === 'coming' && !live.stale, gone = live?.state === 'gone';
+        const due = now >= (coming ? live.eta : +new Date(l.from.scheduledDeparture || l.startTime)) - 60e3;
+        // With no live bus to go by, or one that went early, you must be moving faster than on foot (2.5 m/s).
+        const fast = (away - AT_STOP_M) / ((now - at) / 1000) > 2.5;
+        const on = (due && (coming || gone)) || ((due || gone) && fast);
+        const until = (outlook(it).end || +new Date(it.endTime)) + 10 * 60e3; // allows for a late bus
+        if (on && now < until) {
+          setRiding({ it, until, seen: true });
           syncPush();
         }
-        waitingAt = null; // either way, you're not waiting there any more
+        // Not on it, so not waiting there any more. (If it could be a slow start, keep looking for a bit.)
+        if (on || !(due || gone) || now - at > BOARDING_MS) waitingAt = null;
       }
     }
     const here = ridingNow?.seen ? [] : departuresHere(list);
     if (here.length) {
       // As your bus pulls away, GPS can still say "at the stop" for a bit. Don't take that as waiting for the
       // next one until two minutes have gone by.
-      const left = waitingAt && here[0].l.tripId !== waitingAt.l.tripId && now - waitingAt.at < 2 * 60e3
+      // (Unless we said to let that one go: then you are.)
+      const left = waitingAt && letGo.key !== here[0].l.tripId && here[0].l.tripId !== waitingAt.l.tripId && now - waitingAt.at < 2 * 60e3
         && (state.live.get(liveKey(waitingAt.l))?.state === 'gone' || arrivalAt(waitingAt.l).t <= now + 30e3);
       if (!left) waitingAt = { it: here[0].it, l: here[0].l, at: now };
     }
@@ -1253,13 +1498,13 @@
     if (ridingNow && !ridingNow.seen) {
       if (!withBus()) ridingNow.near = 0;
       else if (!ridingNow.near) ridingNow.near = now;
-      else if (now - ridingNow.near >= 40e3) { ridingNow.seen = true; waitingAt = null; }
+      else if (now - ridingNow.near >= 40e3) { setRiding({ ...ridingNow, seen: true }); waitingAt = null; }
     }
     // Fallback when we never saw you at the stop: the countdown moved past a journey, so assume you took it.
     const next = list.length ? nextJourney(list) : null;
     const already = ridingNow && itKey(ridingNow.it) === (lastNext && itKey(lastNext));
     if (!waitingAt && !ridingNow && lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
-      ridingNow = { it: lastNext, until: (outlook(lastNext).end || +new Date(lastNext.endTime)) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
+      setRiding({ it: lastNext, until: (outlook(lastNext).end || +new Date(lastNext.endTime)) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null });
       syncPush();
     }
     lastNext = next && minsUntil(new Date(next.startTime)) > -0.5 ? next : lastNext;
@@ -1270,7 +1515,7 @@
   function checkAlerts() {
     if (!alertPrefs.on || !HOME || atHome()) return;
     const list = visible();
-    if (!list.length) return;
+    if (!list.length && !riding()) return;
     const now = Date.now();
     for (const it of watchedJourneys(list)) {
       it.legs.forEach((l) => {
@@ -1283,10 +1528,10 @@
           if (was) fireAlert('platform', l, { delay: 0, platform: tr.platform, was }, it, list);
         }
         const cur = legNow(l);
-        if (!cur) return;
+        if (!cur || (cur.state === 'gone' && withYou(l))) return;
         const key = alertKey(l);
         const { alert, memory } = HomeLive.decideAlert(alerted[key] || null, cur, alertPrefs.min);
-        if (memory) alerted[key] = { ...memory, at: now };
+        if (memory) alerted[key] = { ...memory, at: now, ...(alert && !serverSends(l) && { own: true }) };
         if (alert) fireAlert(alert, l, cur, it, list);
       });
     }
@@ -1321,13 +1566,16 @@
       if (now - last < HomeLive.LEAVE_QUIET_MS && !watched.has(itKey(it))) continue;
       const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
       const sure = ls?.state === 'coming' && !ls.guess;
-      const r = HomeLive.leaveReminder({ ...info, eta: sure ? ls.eta : undefined }, now);
+      const plan = leavePlan(it);
+      // Just opened: the bus may be late, so hear where it is before going by the timetable.
+      if (proxyUrl && isBusLeg(l) && !ls && plan && now - steady.get(itKey(it)).since < 20e3) continue;
+      const r = HomeLive.leaveReminder({ ...info, eta: ls?.state === 'coming' ? ls.eta : undefined, at: ls?.guess && plan ? Math.min(plan.at, info.leaveAt) : plan?.at }, now); // a best match may be the wrong bus, so it never puts this off
       if (!r.due) continue;
-      alerted[key] = { type: 'leave', at: now };
+      alerted[key] = { type: 'leave', at: now, own: !serverSends(l) };
       alerted['#lastLeave'] = { type: 'leave', at: now };
       writeJSON(ALERTED_KEY, alerted);
       const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
-      const m = HomeLive.alertMessage('leave', sure ? ls.delayMin : 0, { name, at: fmtTime(new Date(info.boardSched)), stop: l.from.name, walkMin: info.walkMin });
+      const m = HomeLive.alertMessage('leave', sure ? ls.delayMin : 0, { name, at: fmtTime(new Date(info.boardSched)), stop: l.from.name, walkMin: info.walkMin, why: leaveWhy(it) });
       showBanner('leave', m.icon, m.title, m.body);
       // With lock-screen alerts on, the Worker sends bus reminders; don't double up.
       if (!serverSends(l)) notify(m.title, m.body, key); // notifications are plain text: no emoji
@@ -1356,12 +1604,12 @@
         const res = HomeLive.alightReminder({
           departAt: +new Date(l.from.scheduledDeparture || l.startTime),
           arriveAt: +new Date(l.to.scheduledArrival || l.endTime),
-          delayMs: isBusLeg(l) ? lastDelay.get(liveKey(l)) || 0 : trainNow(l) ? (trainNow(l).arrDelayMin || 0) * 60e3 : (delayInfo(l.to, 'arrival') || 0) * 60e3,
+          delayMs: isBusLeg(l) ? lastDelay.get(liveKey(l)) || 0 : trainNow(l) ? (trainNow(l).arrDelayMin ?? trainNow(l).atLeast ?? 0) * 60e3 : (delayInfo(l.to, 'arrival') || 0) * 60e3,
           stopsAway: live ? rl.stopsAway : undefined,
           distanceM: here ? distM(here, { lat: l.to.lat, lon: l.to.lon }) : undefined,
         }, now);
         if (!res.due) continue;
-        alerted[key] = { type: 'alight', at: now };
+        alerted[key] = { type: 'alight', at: now, own: !serverSends(l) };
         writeJSON(ALERTED_KEY, alerted);
         const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
         const m = HomeLive.alertMessage('alight', 0, { name, stop: l.to.name, stopsAway: live ? rl.stopsAway : undefined, due: fmtTime(new Date(res.arrive)) });
@@ -1379,14 +1627,14 @@
     const stop = l.from.name;
     const due = cur.eta ? fmtTime(new Date(cur.eta)) : '';
     const first = it.legs.find((x) => isTransit(x.mode)) === l;
-    const leaveAt = first && isBusLeg(l) && cur.delay > 0 ? fmtTime(new Date(+new Date(it.startTime) + Math.max(0, cur.delay - 1) * 60e3)) : '';
+    const leaveAt = first && isBusLeg(l) && cur.delay > 0 ? fmtTime(new Date(leaveAtOf(it))) : '';
     const later = list.find((x) => x !== it && +new Date(x.startTime) > Date.now() && !busGone(x));
-    const alt = later ? `leave ${fmtTime(new Date(later.startTime))}, home by ${fmtTime(new Date(later.endTime))}` : '';
+    const alt = later ? `leave ${fmtTime(new Date(leaveAtOf(later)))}, home by ${fmtTime(new Date(later.endTime))}` : '';
     const m = HomeLive.alertMessage(type, cur.delay, { name, at, stop, due, leaveAt, alt, platform: cur.platform, was: cur.was });
     const msg = [m.icon, m.title, m.body];
     showBanner(type, ...msg);
-    // With lock-screen alerts on, the server sends bus notifications; don't double up.
-    if (!serverSends(l)) notify(msg[1], msg[2], `${alertKey(l)}${type === 'platform' ? '#plat' : ''}`); // no emoji in notifications
+    // With lock-screen alerts on, the Worker sends these; don't double up. It can't tell that a bus is cancelled.
+    if (!serverSends(l) || (type === 'cancelled' && isBusLeg(l))) notify(msg[1], msg[2], `${alertKey(l)}${type === 'platform' ? '#plat' : ''}`); // no emoji in notifications
     if (alertPrefs.sound) chime(type === 'recovered' ? 'good' : 'bad');
     try { navigator.vibrate?.(type === 'recovered' ? 80 : [120, 60, 120]); } catch { /* ignore */ }
   }
@@ -1456,7 +1704,7 @@
     $('pushTest').hidden = !(alertPrefs.on && push.active);
     // Short, one line: the top of the screen is for the countdown.
     $('alertHint').textContent = !alertPrefs.on ? 'Time to leave, delays and your stop.'
-      : push.active ? 'Also on your lock screen.'
+      : push.active && !push.error ? 'Also on your lock screen.'
       : push.error ? `In the app only (lock screen: ${push.error}).`
       : perm === 'granted' ? 'In the app and as notifications.'
       : perm === 'denied' ? 'In the app only: notifications are blocked.'
@@ -1472,10 +1720,19 @@
   }
 
   /* ---------------- lock-screen alerts (Web Push via your worker) ---------------- */
-  const push = { active: false, sub: null, error: '' };
-  /** The Worker sends lock-screen notifications for this leg, so the app mustn't as well. */
-  const serverSends = (l) => push.active && (isBusLeg(l) || (railReady && isTrain(l)));
-  let lastSync = readJSON(PUSH_SYNC_KEY, '');
+  const push = { active: false, sub: null, error: '', resend: false }; // resend: send the watch list even if it hasn't changed
+  let lastSync = readJSON(PUSH_SYNC_KEY, ''); // the last watch list the Worker accepted: [endpoint, min, ["leg key@…"]] as text
+  /** The Worker is watching this bus or train, so it sends the lock-screen notifications and the app mustn't as well. */
+  function serverSends(l) {
+    if (!push.active || !lastSync) return false;
+    const [endpoint, , keys] = JSON.parse(lastSync);
+    return endpoint === push.sub.endpoint && keys.some((k) => HomeLive.tripKey(k) === alertKey(l));
+  }
+  /** What the app has notified you about itself (`own`), so the Worker doesn't say it again when it takes over. */
+  function toldAbout(l) {
+    const own = (k) => (alerted[k]?.own ? alerted[k] : null);
+    return { alert: own(alertKey(l)), leave: own(`${alertKey(l)}#leave`)?.at, off: !!own(`${l.tripId}|${l.to.stopId}#off`) };
+  }
   const proxyBase = () => proxyUrl.replace(/\/$/, '');
   const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && window.isSecureContext;
   const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
@@ -1528,37 +1785,45 @@
   /** Tell the worker which buses to watch. Only sends when the list changes (storage writes are limited). */
   let syncing = false;
   async function syncPush(force = false) {
+    if (force) push.resend = true;
     if (!push.active || syncing || !HOME) return;
+    // Nothing planned yet: leave the Worker watching what it has, rather than wiping its list until a plan arrives.
+    if (!state.lastFetch && lastSync && !atHome()) return;
     syncing = true;
+    const was = push.error;
     try {
-      const now = Date.now();
+      const now = Date.now(), rideNow = riding() && itKey(riding()); // already left for that one: no need to resend it as the wait for the next changes
       const legs = [];
       for (const it of watchedJourneys()) {
         const info = leaveInfo(it);
         for (const l of it.legs) {
           const train = railReady && isTrain(l);
           if (!isBusLeg(l) && !train) continue;
+          if (l.cancelled && !train) continue; // the Worker can't tell that a bus is cancelled, and would remind you about it
           const sched = +new Date(l.from.scheduledDeparture || l.startTime);
           const arrive = +new Date(l.to.scheduledArrival || l.endTime);
-          if (arrive < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
-          const leave = info && info.l === l ? { leaveAt: info.leaveAt, walkMin: info.walkMin, belled: watched.has(itKey(it)) } : {};
+          if (arrive + Math.max(0, lateMs(l) || 0) < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
+          const leave = info && info.l === l && !isOff(l) ? { leaveAt: info.leaveAt, walkMin: info.walkMin, walkSec: it.legs[0].duration, gapMin: (itKey(it) !== rideNow && leavePlan(it)?.gapMin) || null, belled: watched.has(itKey(it)) } : {};
           if (train) {
-            legs.push({ kind: 'train', key: liveKey(l), name: `${legName(l)} train`, stop: l.from.name, at: fmtTime(new Date(sched)), sched, arrive, from: HomeLive.stationCode(l.from.stopId), to: HomeLive.stationCode(l.to.stopId), offStop: l.to.name, ...leave });
+            legs.push({ kind: 'train', key: liveKey(l), name: `${legName(l)} train`, stop: l.from.name, at: fmtTime(new Date(sched)), sched, arrive, from: HomeLive.stationCode(l.from.stopId), to: HomeLive.stationCode(l.to.stopId), offStop: l.to.name, told: toldAbout(l), ...leave });
             continue;
           }
           try {
             const profile = await getProfile(l);
             const boardIdx = HomeLive.boardingIndex(profile, l);
             const alightIdx = HomeLive.alightingIndex(profile, l, boardIdx);
-            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, directionId: l.directionId, headsign: l.headsign, ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
+            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, directionId: l.directionId, headsign: l.headsign, withYou: withYou(l), told: toldAbout(l), ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
           } catch { /* skip this leg */ }
         }
       }
-      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}`).sort()]);
-      if (!force && sig === lastSync) return;
-      await postJSON(`${proxyBase()}/push/subscribe`, { subscription: push.sub, legs: legs.slice(0, 6), min: alertPrefs.min });
+      legs.splice(6); // the most it takes
+      const told = (t) => `${t.alert ? 'a' : ''}${t.leave ? 'l' : ''}${t.off ? 'o' : ''}`;
+      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}${l.leaveAt ? `/${l.gapMin ?? ''}/${l.walkSec}` : ''}${l.withYou ? '+' : ''}${told(l.told)}`).sort()]);
+      if (!push.resend && sig === lastSync) { push.error = ''; return; }
+      await postJSON(`${proxyBase()}/push/subscribe`, { subscription: push.sub, legs, min: alertPrefs.min });
+      push.resend = false; push.error = '';
       lastSync = sig; writeJSON(PUSH_SYNC_KEY, sig);
-    } catch { /* try again on the next refresh */ } finally { syncing = false; }
+    } catch { push.error = 'could not connect'; /* try again on the next refresh */ } finally { syncing = false; if (push.error !== was) renderAlertControls(); }
   }
 
   async function sendTestPush() {
@@ -1611,6 +1876,7 @@
     setInterval(tick, 1000);
     setInterval(() => { paintSky(); if (!document.hidden || alertPrefs.on) refresh(true); }, REFRESH_MS);
     setupAlertControls();
+    showLearnt();
 
     // ?proxy=URL remembers your live-bus worker on this device (?proxy=off forgets it).
     const pq = new URLSearchParams(location.search).get('proxy');

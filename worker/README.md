@@ -76,6 +76,15 @@ and the phone will remember it.
 The app always watches your next journey. Tap 🔔 on other journeys to watch them too (up to 6 buses).
 Trains are watched too once `RAIL_API_KEY` is set. Without it, train alerts need the app open.
 
+## Optional: learnt arrival errors
+The Raspberry Pi recorder ([recorder/README.md](../recorder/README.md)) can send a small table of how wrong arrival times
+usually are. Add a secret `SPREAD_KEY` (24 characters or more) here and the same one on the Pi. Without it the feature is
+off. The app is only ever given one route's figures at a time, but someone who tried every route number could
+work out which are recorded.
+
+The Worker uses the table for its own "time to leave" reminders and gives the app each route's figures once a day. Until a group
+has 60 buses behind it, both use built-in estimates. *Change* (or *Options* in the plain view) says which.
+
 ## How it works
 - **Live tracking:** the journey planner (Transitous) gives the trip's route shape and timetable. The
   Worker returns the buses on that route near you, and the app picks the bus whose first-stop departure
@@ -98,6 +107,8 @@ Trains are watched too once `RAIL_API_KEY` is set. Without it, train alerts need
 - `src/index.js`: routes and the once-a-minute check
 - `src/siri.js`: BODS fetching and parsing
 - `src/webpush.js`: Web Push encryption and signing
+- `src/spread.js`: the learnt table from the Pi
 - `../live.js`: the bus maths, shared with the app
+- `../odds.js`: when to leave, shared with the app
 - `dist/hometime-worker.js`: all of the above in one file for pasting. Rebuild with
   `npm run build:worker`; a test fails if it's out of date.

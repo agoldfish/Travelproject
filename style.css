@@ -128,6 +128,8 @@ h1 {
 .hero-label { font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; opacity: .9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hero.at-stop + .hero-info .hero-label, .hero-info .hero-label.stop { text-transform: none; letter-spacing: 0; font-size: 14px; }
 .hero-sub { font-size: 15px; font-weight: 800; line-height: 1.25; margin: 2px 0 6px; overflow-wrap: anywhere; }
+.hero-why { font-size: 13px; font-weight: 700; line-height: 1.3; margin: -2px 0 6px; opacity: .92; }
+.hero-why[hidden] { display: none; }
 .home-by { font-weight: 800; font-size: 13px; min-height: 18px; }
 .home-by:not(:empty) { display: inline-block; background: rgba(255, 255, 255, .22); padding: 3px 10px; border-radius: 99px; }
 
@@ -168,6 +170,9 @@ main { max-width: 640px; margin: 0 auto; padding: 10px 16px calc(env(safe-area-i
   border-radius: 9px; padding: 2px 4px;
 }
 .alert-min select:disabled { opacity: .5; }
+.odds-note { display: block; margin: 8px 0; }
+.arrive .js-or { display: block; }
+.arrive .js-or[hidden] { display: none; }
 .alert-hint { flex-basis: 100%; color: var(--muted); font-size: 12px; }
 .alerts { display: grid; gap: 10px; margin: 12px 0 4px; }
 .alerts:empty { display: none; }
@@ -246,6 +251,7 @@ main { max-width: 640px; margin: 0 auto; padding: 10px 16px calc(env(safe-area-i
 .leg .when { text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .leg .when small { display: block; font-weight: 700; font-size: 12px; }
 .late { color: var(--accent); }
+.missed.tight { color: var(--ink); }
 .missed { margin: 8px 0 2px; font-size: .85rem; font-weight: 700; color: var(--accent); }
 .live-line {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;

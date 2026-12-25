@@ -1,10 +1,12 @@
-// Caches the app shell so it opens instantly; journey data always comes from the network.
-const CACHE = 'hometime-v22';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'live.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png',
+// Saves the app's files so it opens instantly; journey data always comes from the network.
+// Phones get changed files only when CACHE changes. Bump it, and update the fingerprint (a test fails, and says what to put, if you forget).
+const CACHE = 'hometime-v25';
+// files: 8fb5297f8adf
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'live.js', 'odds.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png',
   'compact/', 'compact/index.html', 'compact/compact.css', 'compact/compact.js', 'compact/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
@@ -12,13 +14,9 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  // Network first, falling back to the cached shell when offline.
+  // Every file comes from the same saved version, so new code never meets old and a weak signal can't hold it up.
   e.respondWith(
-    fetch(e.request).then((r) => {
-      const copy = r.clone();
-      caches.open(CACHE).then((c) => c.put(e.request, copy));
-      return r;
-    }).catch(() => caches.match(e.request).then((r) => r || caches.match('index.html')))
+    caches.open(CACHE).then((c) => c.match(e.request, { ignoreSearch: true }).then((saved) => saved || fetch(e.request).catch(() => c.match('index.html'))))
   );
 });
 

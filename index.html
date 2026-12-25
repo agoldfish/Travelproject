@@ -39,6 +39,7 @@
         <div class="hero-info">
           <div class="hero-label" id="heroLabel">Finding you…</div>
           <div class="hero-sub" id="heroSub">&nbsp;</div>
+          <div class="hero-why" id="heroWhy" hidden></div>
           <div class="home-by" id="homeBy"></div>
         </div>
       </div>
@@ -84,6 +85,8 @@
       <small id="alertHint" class="alert-hint"></small>
     </section>
 
+    <small id="oddsNote" class="alert-hint odds-note"></small>
+
     <nav class="tabs" role="tablist">
       <button class="tab active" data-filter="all" role="tab">Best</button>
       <button class="tab" data-filter="bus" role="tab">Bus only</button>
@@ -109,6 +112,7 @@
   </main>
 
   <script src="live.js"></script>
+  <script src="odds.js"></script>
   <script src="app.js"></script>
   <script src="vendor/leaflet.js" async onload="dispatchEvent(new Event('map-ready'))"></script>
 </body>

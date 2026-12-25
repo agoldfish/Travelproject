@@ -1,0 +1,6 @@
+# Only these go to Docker, so keys, settings and recordings can't end up in the image.
+*
+!live.js
+!recorder/*.py
+!recorder/*.mjs
+recorder/test_*

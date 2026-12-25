@@ -6,6 +6,8 @@
  *      GET  /vehicles?line=Y1&bbox=minLat,maxLat,minLon,maxLon
  *    Live trains, the same way with your Rail Data Marketplace key: trains from one station to another.
  *      GET  /trains?from=BRSTLTM&to=BRSTPWY   (the journey planner's station codes)
+ *    How far out arrival estimates usually are, learnt by the recorder on a Raspberry Pi (spread.js):
+ *      GET  /spread?line=Y1      PUT /spread (from the Pi, with SPREAD_KEY)
  * 2. Lock-screen delay alerts (Web Push): your phone registers the buses you're watching;
  *    a once-a-minute timer checks them against BODS and sends a notification when one is
  *    late, early, back on time or has left your stop early, even with the app closed.
@@ -17,6 +19,7 @@
  * Settings (Cloudflare dashboard → your Worker → Settings), see worker/README.md:
  *   BODS_API_KEY       Secret  your key from https://data.bus-data.dft.gov.uk/account/
  *   RAIL_API_KEY       Secret  optional, for live trains: Live Departure Board at https://raildata.org.uk
+ *   SPREAD_KEY         Secret  optional, 24+ characters: lets the Pi's recorder send what it learnt
  *   ALLOWED_ORIGINS    Text    e.g. https://agoldfish.github.io (requests from other sites are refused)
  *   VAPID_PUBLIC_KEY   Text    } made once with worker/make-vapid-keys.mjs
  *   VAPID_PRIVATE_KEY  Secret  }
@@ -25,17 +28,20 @@
  *   Cron trigger       * * * * *
  */
 import HomeLive from '../../live.js';
+import HomeOdds from '../../odds.js';
 import { fetchVehicles } from './siri.js';
 import { fetchTrains, checkRail } from './rail.js';
 import { crsFor } from './stations.js';
 import { sendPush, checkVapid } from './webpush.js';
+import { putSpread, getSpread, spreadHealth, SPREAD_KV } from './spread.js';
 
-export const WORKER_VERSION = '2026-12-23a'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-25c'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const TRAIN_CACHE_SECONDS = 30;
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
-// Two documents, each with one writer, so the timer can never overwrite a watch list the phone has just sent:
+// Documents with one writer each, so the timer can never overwrite a watch list the phone has just sent.
+// (A third, 'spread', is written only by PUT /spread: see spread.js.)
 const SUBS_KEY = 'subs';         // written when a phone subscribes: { endpoint: { keys, min, legs, ... } }
 const STATE_KEY = 'alert-state'; // written by the timer: { endpoint: { mem, lastLeave, outbox } }
 const MEM_HOURS = 6;             // forget what we've alerted about after this long
@@ -44,6 +50,7 @@ const MAX_SUBS = 10;
 const MAX_LEGS = 6;
 const MAX_BODY = 400_000;
 const LOOKAHEAD_MIN = 90;  // only track buses due within this time
+const LATE_MIN = 45;       // keep following a bus this long after its timetabled arrival, until you've been told to get off
 const PUSH_HOSTS = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
 
 export default {
@@ -63,15 +70,19 @@ export default {
     // /health only shows yes/no checks (never values), so it opens anywhere, including typed into a
     // phone's browser, which sends no Origin. Bus data and push stay limited to ALLOWED_ORIGINS.
     const isHealth = request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health');
-    if (!originOk && !isHealth) return json({ error: 'origin not allowed' }, 403, cors);
+    // The Pi isn't a browser, so it sends no Origin; its key is checked instead.
+    const isUpload = request.method === 'PUT' && url.pathname === '/spread';
+    if (!originOk && !isHealth && !isUpload) return json({ error: 'origin not allowed' }, 403, cors);
 
     try {
+      if (isUpload) return await putSpread(request, env, json);
       if (request.method === 'GET') {
         if (url.pathname === '/' || url.pathname === '/health') {
           return json(await health(env), 200, cors);
         }
         if (url.pathname === '/vehicles') return await vehiclesRoute(url, env, ctx, cors);
         if (url.pathname === '/trains') return await trainsRoute(url, env, ctx, cors);
+        if (url.pathname === '/spread') return await getSpread(url, env, json, cors);
         if (url.pathname === '/push/key') {
           if (!pushReady(env)) return json({ error: 'push alerts are not set up on this worker' }, 501, cors);
           return json({ publicKey: vapid(env).publicKey }, 200, cors);
@@ -114,6 +125,7 @@ async function health(env) {
     version: WORKER_VERSION,
     keyConfigured: checks.BODS_API_KEY,
     liveTrains: await checkRail(env),
+    learntSpread: await spreadHealth(env),
     pushConfigured: pushReady(env),
     checks,
     missing,
@@ -218,12 +230,26 @@ function cleanTrainLeg(l) {
   if (!Number.isFinite(l.sched) || !Number.isFinite(l.arrive) || l.arrive < l.sched) return null;
   return { kind: 'train', key: l.key, name: l.name, stop: l.stop, at: l.at, from: l.from, to: l.to, sched: l.sched, arrive: l.arrive, offStop: str(l.offStop, 120) ? l.offStop : null, ...walkInfo(l) };
 }
-/** When to set off for this leg, if it's the first of the journey. */
+/** When to set off for this leg, if it's the first of the journey, and what you've been told. */
 function walkInfo(l) {
   return {
     leaveAt: Number.isFinite(l.leaveAt) ? l.leaveAt : null,
     walkMin: Number.isFinite(l.walkMin) && l.walkMin >= 0 && l.walkMin < 120 ? Math.round(l.walkMin) : null,
+    // Older copies of the app don't send these two; their reminders then come at the old time, as their screen says.
+    walkSec: Number.isFinite(l.walkSec) && l.walkSec >= 0 && l.walkSec < 7200 ? l.walkSec : null,
+    gapMin: Number.isFinite(l.gapMin) && l.gapMin > 0 ? Math.min(l.gapMin, 1440) : null, // to the next one that would do
     belled: l.belled === true,
+    told: toldInfo(l.told),
+  };
+}
+/** What the phone has already said about this leg itself, before the Worker was watching it. */
+function toldInfo(t) {
+  const a = t && t.alert;
+  const known = a && ['late', 'early', 'ontime', 'delayed', 'gone', 'cancelled'].includes(a.type);
+  return {
+    alert: known ? { type: a.type, delay: Number.isFinite(a.delay) ? a.delay : 0, early: a.early === true, recovered: a.recovered === true, delayed: a.delayed === true } : null,
+    leave: t && Number.isFinite(t.leave) ? t.leave : null,
+    off: !!t && t.off === true,
   };
 }
 function cleanLeg(l) {
@@ -236,7 +262,7 @@ function cleanLeg(l) {
   if (!Number.isFinite(p.startSched) || !Number.isFinite(p.boardSched)) return null;
   return {
     key: l.key, line: l.line, name: l.name, stop: l.stop, at: l.at, ...walkInfo(l),
-    offStop: str(l.offStop, 120) ? l.offStop : null,
+    offStop: str(l.offStop, 120) ? l.offStop : null, withYou: l.withYou === true, // you're at its stop or on it
     directionId: /^[01]$/.test(String(l.directionId ?? '')) ? String(l.directionId) : null, headsign: str(l.headsign, 120) ? l.headsign : null,
     profile: {
       pts: p.pts, startSched: p.startSched, boardSched: p.boardSched, originId: str(p.originId, 120) ? p.originId : null, destId: str(p.destId, 120) ? p.destId : null,
@@ -293,6 +319,19 @@ async function testRoute(body, env, cors) {
 
 /* ---------------- the once-a-minute check ---------------- */
 
+const LEAVE_CHECK_MIN = 20; // more than the most we'd ever have you wait at the stop
+/**
+ * When to set off for this leg: the same sum as the app's countdown (HomeOdds.leaveTime), or null for the old one.
+ * `learnt` reads the Pi's table, and is only called when a reminder could be close, to save CPU time.
+ */
+async function leaveTimeFor(leg, { sched, eta, match, route }, learnt, now) {
+  const due = Number.isFinite(eta) ? eta : sched;
+  if (leg.walkSec == null || now < Math.min(due, sched) - leg.walkSec * 1000 - LEAVE_CHECK_MIN * 60e3) return null;
+  const plain = leg.leaveAt + HomeLive.leaveShift(eta, sched);
+  const plan = HomeOdds.leaveTime({ due, walkSec: leg.walkSec, gapMin: leg.gapMin, match, route, model: await learnt(), plain });
+  return { ...plan, why: HomeOdds.leaveWhy(plan, plain, now) };
+}
+
 const fmt = (t) => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }).format(new Date(t));
 
 /** Check every watched bus and push alerts. Returns a summary (used by tests and logs). */
@@ -301,7 +340,8 @@ export async function runAlerts(env, now = Date.now()) {
   if (!pushReady(env) || !env.BODS_API_KEY) return summary;
   const subs = await loadSubs(env);
   const state = (await env.SUBS.get(STATE_KEY, 'json')) || {};
-  let changed = false;
+  let changed = false, table;
+  const learnt = () => (table ||= env.SUBS.get(SPREAD_KV, 'json').catch(() => null)); // once a run at most
   const pushes = [];
   for (const [endpoint, s] of Object.entries(state)) {
     for (const [k, v] of Object.entries(s.mem)) if (now - v.at > MEM_HOURS * 3600e3) { delete s.mem[k]; changed = true; }
@@ -324,12 +364,18 @@ export async function runAlerts(env, now = Date.now()) {
     summary.subs++;
     const mine = (state[sub.endpoint] ||= { mem: {}, lastLeave: 0, outbox: [] });
     for (const leg of sub.legs) {
+      // Don't repeat what the phone has said itself.
+      const trip = HomeLive.tripKey(leg.key), { alert, leave, off } = leg.told || {};
+      const seen = (k, v) => { if (v && !mine.mem[k]) { mine.mem[k] = { ...v, at: now }; changed = true; return true; } };
+      seen(trip, alert);
+      if (seen(`${trip}#leave`, leave && { type: 'leave' })) mine.lastLeave = Math.max(mine.lastLeave, leave);
+      seen(offKey(leg), off && { type: 'alight' });
       if (leg.kind === 'train') {
         const late = mine.mem[`${HomeLive.tripKey(leg.key)}#arr`]?.delay || 0;
         if (leg.sched <= now + LOOKAHEAD_MIN * 60e3 && now <= leg.arrive + (late + 5) * 60e3) trainJobs.push({ sub, mine, leg });
         continue;
       }
-      const until = leg.profile.alightSched ? leg.profile.alightSched + 5 * 60e3 : leg.profile.boardSched + 2 * 60e3;
+      const until = leg.profile.alightSched ? leg.profile.alightSched + (mine.mem[offKey(leg)] ? 5 : LATE_MIN) * 60e3 : leg.profile.boardSched + 2 * 60e3;
       if (leg.profile.boardSched > now + LOOKAHEAD_MIN * 60e3 || now > until) continue;
       const { profile, boardIdx, alightIdx } = HomeLive.restoreProfile(leg.profile);
       // Before boarding, look for the bus up to your stop; once it should have left, up to where you get off.
@@ -362,18 +408,31 @@ export async function runAlerts(env, now = Date.now()) {
       const v = vehicles && HomeLive.matchVehicle(vehicles, { routeShortName: j.leg.line, directionId: j.leg.directionId, headsign: j.leg.headsign }, j.profile, now);
       const sure = v && (v.matchedBy === 'time' || v.matchedBy === 'ref'); // only trust a bus we're sure is yours
       const st = sure ? HomeLive.liveStatus(j.profile, j.boardIdx, v, now) : null;
+      const near = v && !sure ? HomeLive.liveStatus(j.profile, j.boardIdx, v, now) : null; // a best match: times the walk, as on screen, but sets off nothing else
 
       // "Time to leave" reminder (walk to the stop), shifted later or earlier if your bus is live and late or early.
       const quiet = !j.leg.belled && now - j.mine.lastLeave < HomeLive.LEAVE_QUIET_MS; // one reminder at a time
       if (j.leg.leaveAt && !j.mine.mem[`${HomeLive.tripKey(j.leg.key)}#leave`] && !quiet) {
-        const eta = st && st.state === 'coming' ? st.eta : undefined;
-        const r2 = HomeLive.leaveReminder({ leaveAt: j.leg.leaveAt, boardSched: j.leg.profile.boardSched, eta }, now);
+        // While a late bus is putting the reminder off, remember how late it was, so one missed report doesn't undo that.
+        const { leaveAt, profile: { boardSched } } = j.leg;
+        const heldKey = `${HomeLive.tripKey(j.leg.key)}#held`, held = st?.state === 'gone' ? null : j.mine.mem[heldKey];
+        const coming = st?.state === 'coming';
+        const guess = !coming && !held && near?.state === 'coming' ? near : null;
+        const eta = coming ? st.eta : held ? boardSched + held.delay * 60e3 : guess ? guess.eta : undefined;
+        const time = (eta, match) => leaveTimeFor(j.leg, { sched: boardSched, eta, match, route: j.leg.line }, learnt, now);
+        const plan = await time(eta, coming || held ? 'exact' : guess ? 'near' : 'timetable');
+        const r2 = HomeLive.leaveReminder({ leaveAt, boardSched, eta, held: !!held, at: guess ? Math.min(plan?.at ?? leaveAt, leaveAt) : plan?.at }, now); // a best match may be the wrong bus, so it never puts this off
+        const usual = coming ? Math.min(leaveAt, (await time(undefined, 'timetable'))?.at ?? leaveAt) : leaveAt; // without live news
+        if (coming && now >= usual - 2 * 60e3 && now < r2.at - 30e3 && r2.at > usual && held?.delay !== st.delayMin) {
+          j.mine.mem[heldKey] = { delay: st.delayMin, at: now };
+          changed = true;
+        }
         if (r2.due) {
           j.mine.mem[`${HomeLive.tripKey(j.leg.key)}#leave`] = { type: 'leave', at: now };
           j.mine.lastLeave = now;
           changed = true;
-          const delay = st && st.state === 'coming' ? st.delayMin : 0;
-          const m = HomeLive.alertMessage('leave', delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin });
+          const delay = coming ? st.delayMin : held ? held.delay : 0;
+          const m = HomeLive.alertMessage('leave', delay, { name: j.leg.name, at: j.leg.at, stop: j.leg.stop, walkMin: j.leg.walkMin, why: plan?.why });
           queue(j.sub.endpoint, { title: m.title, body: m.body, tag: `${HomeLive.tripKey(j.leg.key)}#leave`, type: 'leave' });
         }
       }
@@ -401,7 +460,7 @@ export async function runAlerts(env, now = Date.now()) {
 
       if (!st) continue;
       let cur = null;
-      if (st.state === 'gone') cur = now < j.leg.profile.boardSched - 60e3 ? { state: 'gone' } : null;
+      if (st.state === 'gone') cur = !j.leg.withYou && now < j.leg.profile.boardSched - 60e3 ? { state: 'gone' } : null;
       else if (st.state === 'coming') cur = { state: 'live', delay: st.delayMin, eta: st.eta };
       if (!cur) continue;
       const prev = j.mine.mem[HomeLive.tripKey(j.leg.key)] || null;
@@ -413,7 +472,7 @@ export async function runAlerts(env, now = Date.now()) {
     }
   }
 
-  if (trainJobs.length && (await checkTrains(env, trainJobs, queue, now, summary))) changed = true;
+  if (trainJobs.length && (await checkTrains(env, trainJobs, queue, now, summary, learnt))) changed = true;
 
   // Save what we're about to say before saying it. If storage is full or down, stay quiet: sending without
   // remembering would send the same alert again every minute.
@@ -450,7 +509,7 @@ export async function runAlerts(env, now = Date.now()) {
 const offKey = (leg) => `${HomeLive.tripKey(leg.key)}|${leg.offStop || ''}#off`;
 
 /** The same alerts for trains, from National Rail's departure boards. Returns true if anything needs saving. */
-async function checkTrains(env, jobs, queue, now, summary) {
+async function checkTrains(env, jobs, queue, now, summary, learnt) {
   let changed = false;
   const remember = (j, k, v) => { j.mine.mem[k] = { ...v, at: now }; changed = true; };
   const boards = new Map(); // one request per pair of stations
@@ -463,21 +522,25 @@ async function checkTrains(env, jobs, queue, now, summary) {
       summary.requests++;
       boards.set(pair, fetchTrains(env, leg.from, leg.to).catch(() => null)); // reminders still work on the timetable
     }
-    const st = HomeLive.trainStatus(await boards.get(pair), leg);
+    const st = HomeLive.trainStatus(await boards.get(pair), leg, now);
     const send = (type, delay, info, tag = trip) => {
       const m = HomeLive.alertMessage(type, delay, { name: leg.name, at: leg.at, stop: leg.stop, walkMin: leg.walkMin, ...info });
       queue(j.sub.endpoint, { title: m.title, body: m.body, tag, type });
     };
 
     // Trains often make up time, so a late one doesn't move the reminder.
+    const cancelled = st ? st.cancelled : j.mine.mem[trip]?.type === 'cancelled'; // no answer this time: go by what we last said
     const quiet = !leg.belled && now - j.mine.lastLeave < HomeLive.LEAVE_QUIET_MS;
-    if (leg.leaveAt && !j.mine.mem[`${trip}#leave`] && !quiet && !st?.cancelled && HomeLive.leaveReminder({ leaveAt: leg.leaveAt, boardSched: leg.sched }, now).due) {
+    const wanted = leg.leaveAt && !j.mine.mem[`${trip}#leave`] && !quiet && !cancelled;
+    const plan = wanted ? await leaveTimeFor(leg, { sched: leg.sched, match: 'train' }, learnt, now) : null;
+    if (wanted && HomeLive.leaveReminder({ leaveAt: leg.leaveAt, boardSched: leg.sched, at: plan?.at }, now).due) {
       remember(j, `${trip}#leave`, { type: 'leave' });
       j.mine.lastLeave = now;
-      send('leave', 0, {}, `${trip}#leave`);
+      send('leave', 0, { why: plan?.why }, `${trip}#leave`);
     }
 
-    if (st && !st.cancelled && Number.isFinite(st.arrDelayMin) && st.arrDelayMin !== j.mine.mem[`${trip}#arr`]?.delay) remember(j, `${trip}#arr`, { delay: st.arrDelayMin });
+    const arrives = st && !st.cancelled ? st.arrDelayMin ?? st.atLeast : null; // "Delayed" with no time: at least as late as it is now
+    if (Number.isFinite(arrives) && arrives !== j.mine.mem[`${trip}#arr`]?.delay) remember(j, `${trip}#arr`, { delay: arrives });
     const arrDelay = j.mine.mem[`${trip}#arr`]?.delay || 0;
     const known = j.mine.mem[trip];
     if (!j.mine.mem[`${offKey(leg)}`] && known?.type !== 'cancelled') {
@@ -495,7 +558,7 @@ async function checkTrains(env, jobs, queue, now, summary) {
       if (plat) send('platform', 0, { platform: st.platform, was: plat }, `${trip}#plat`);
     }
     const prev = known || null;
-    const { alert, memory } = HomeLive.decideAlert(prev, st.cancelled ? { state: 'cancelled' } : { state: 'live', delay: st.delayMin }, j.sub.min);
+    const { alert, memory } = HomeLive.decideAlert(prev, { state: st.cancelled ? 'cancelled' : st.delayed ? 'delayed' : 'live', delay: st.delayMin }, j.sub.min);
     if (memory !== prev) remember(j, trip, memory);
     if (alert) send(alert, st.delayMin, { due: fmt(st.eta) });
   }

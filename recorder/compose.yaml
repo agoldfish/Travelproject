@@ -1,0 +1,29 @@
+services:
+  recorder:
+    build:
+      context: ..
+      dockerfile: recorder/Dockerfile
+    image: hometime-recorder
+    container_name: hometime-recorder
+    restart: unless-stopped
+    env_file: .env
+    user: "${RUN_AS:-1000:1000}"
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s  # time to save what's in memory
+    volumes:
+      - type: bind
+        source: ./config.toml
+        target: /config/config.toml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${DATA_DIR:-./data}
+        target: /data
+        bind: {create_host_path: false}  # if the drive isn't mounted, stop rather than fill the SD card
+    logging:
+      driver: json-file
+      options: {max-size: 1m, max-file: "2"}

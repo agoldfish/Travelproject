@@ -1,1 +1,10 @@
 node_modules/
+# The recorder's private settings, keys and recordings
+recorder/config.toml
+recorder/.env
+recorder/data/
+*.db
+*.db-wal
+*.db-shm
+spread.json
+__pycache__/

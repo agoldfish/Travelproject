@@ -6,6 +6,8 @@
  *      GET  /vehicles?line=Y1&bbox=minLat,maxLat,minLon,maxLon
  *    Live trains, the same way with your Rail Data Marketplace key: trains from one station to another.
  *      GET  /trains?from=BRSTLTM&to=BRSTPWY   (the journey planner's station codes)
+ *    How far out arrival estimates usually are, learnt by the recorder on a Raspberry Pi (spread.js):
+ *      GET  /spread?line=Y1      PUT /spread (from the Pi, with SPREAD_KEY)
  * 2. Lock-screen delay alerts (Web Push): your phone registers the buses you're watching;
  *    a once-a-minute timer checks them against BODS and sends a notification when one is
  *    late, early, back on time or has left your stop early, even with the app closed.
@@ -17,6 +19,7 @@
  * Settings (Cloudflare dashboard → your Worker → Settings), see worker/README.md:
  *   BODS_API_KEY       Secret  your key from https://data.bus-data.dft.gov.uk/account/
  *   RAIL_API_KEY       Secret  optional, for live trains: Live Departure Board at https://raildata.org.uk
+ *   SPREAD_KEY         Secret  optional, 24+ characters: lets the Pi's recorder send what it learnt
  *   ALLOWED_ORIGINS    Text    e.g. https://agoldfish.github.io (requests from other sites are refused)
  *   VAPID_PUBLIC_KEY   Text    } made once with worker/make-vapid-keys.mjs
  *   VAPID_PRIVATE_KEY  Secret  }
@@ -29,13 +32,15 @@ import { fetchVehicles } from './siri.js';
 import { fetchTrains, checkRail } from './rail.js';
 import { crsFor } from './stations.js';
 import { sendPush, checkVapid } from './webpush.js';
+import { putSpread, getSpread, spreadHealth } from './spread.js';
 
 export const WORKER_VERSION = '2026-12-25a'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const TRAIN_CACHE_SECONDS = 30;
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
 const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses small
-// Two documents, each with one writer, so the timer can never overwrite a watch list the phone has just sent:
+// Documents with one writer each, so the timer can never overwrite a watch list the phone has just sent.
+// (A third, 'spread', is written only by PUT /spread: see spread.js.)
 const SUBS_KEY = 'subs';         // written when a phone subscribes: { endpoint: { keys, min, legs, ... } }
 const STATE_KEY = 'alert-state'; // written by the timer: { endpoint: { mem, lastLeave, outbox } }
 const MEM_HOURS = 6;             // forget what we've alerted about after this long
@@ -64,15 +69,19 @@ export default {
     // /health only shows yes/no checks (never values), so it opens anywhere, including typed into a
     // phone's browser, which sends no Origin. Bus data and push stay limited to ALLOWED_ORIGINS.
     const isHealth = request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health');
-    if (!originOk && !isHealth) return json({ error: 'origin not allowed' }, 403, cors);
+    // The Pi isn't a browser, so it sends no Origin; its key is checked instead.
+    const isUpload = request.method === 'PUT' && url.pathname === '/spread';
+    if (!originOk && !isHealth && !isUpload) return json({ error: 'origin not allowed' }, 403, cors);
 
     try {
+      if (isUpload) return await putSpread(request, env, json);
       if (request.method === 'GET') {
         if (url.pathname === '/' || url.pathname === '/health') {
           return json(await health(env), 200, cors);
         }
         if (url.pathname === '/vehicles') return await vehiclesRoute(url, env, ctx, cors);
         if (url.pathname === '/trains') return await trainsRoute(url, env, ctx, cors);
+        if (url.pathname === '/spread') return await getSpread(url, env, json, cors);
         if (url.pathname === '/push/key') {
           if (!pushReady(env)) return json({ error: 'push alerts are not set up on this worker' }, 501, cors);
           return json({ publicKey: vapid(env).publicKey }, 200, cors);
@@ -115,6 +124,7 @@ async function health(env) {
     version: WORKER_VERSION,
     keyConfigured: checks.BODS_API_KEY,
     liveTrains: await checkRail(env),
+    learntSpread: await spreadHealth(env),
     pushConfigured: pushReady(env),
     checks,
     missing,

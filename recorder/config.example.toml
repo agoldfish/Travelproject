@@ -1,0 +1,25 @@
+# Copy to config.toml, which git ignores: your real routes and stops show where you travel, and the repo is public.
+# The two keys go in .env, not here.
+
+# An email or web address of yours, sent only to the journey planner (Transitous), whose volunteers ask for one.
+# Without it nothing is asked of them, so buses are recorded but nothing is learnt.
+contact = ""
+
+# The area to ask about: [min lat, max lat, min lon, max lon]. Cover the whole of each route. This is greater Bristol.
+box = [51.40, 51.60, -2.70, -2.35]
+
+# One block for each route. `stops` are planner stop ids the route calls at: one for each direction, best near where
+# the route begins. They needn't be stops you use. This public example is the one in the repo's tests.
+[[route]]
+line = "Y1"
+stops = ["gb-dft-bods_0100BRP90338"]
+
+# Everything below is optional; these are the defaults.
+# db = "/data/recorder.db"            # inside the container; choose the real folder with DATA_DIR in .env
+# poll_seconds = 30
+# write_every_minutes = 10            # a power cut loses at most this much
+# keep_days = 90
+# learn_days = 60                     # days the table is made from
+# min_free_mb = 500                   # below this, stop writing and hold up to two days in memory
+# planner_requests_a_night = 120
+# upload_url = "https://YOUR-WORKER.workers.dev/spread"   # also needs SPREAD_KEY in .env

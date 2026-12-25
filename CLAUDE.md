@@ -23,7 +23,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   next way home from that stop (`findConnections`, `outlook`). The app keeps the journey you're on (`riding()`) watched until you arrive.
 - `sw.js`: offline shell, push handler, notification click. Bump `CACHE` when shell files change.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push
-  subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has two documents with one writer each:
+  subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has documents with one writer each:
   `subs` (phones) and `alert-state` (the cron: what's been alerted, plus failed pushes to retry). Keep it that way. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
@@ -31,9 +31,16 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   app; `stations.js` maps the planner's TIPLOC codes to CRS. `trainStatus` in `live.js` finds your train on the board.
   Without the key `/trains` answers 501 and the app shows timetable times. `/health` → `liveTrains` says if the key works.
   Built from other projects' code and fake boards: not yet checked against the real service or real planner stop ids.
+- `recorder/`: for the owner's Raspberry Pi (Docker). `recorder.py` polls BODS every 30 s into SQLite; `learner.py` runs nightly.
+  `learn.mjs` replays the recording through `live.js`, so the bus maths exists once; don't copy it into Python. Errors are actual minus
+  predicted, in minutes; `n` counts buses, not readings, and each bus weighs the same. Moments when the app still showed a bus that had
+  just gone count; a bus standing at the stop doesn't. Real config, `.env` and recordings are git-ignored: they'd show the owner's routes.
+- `worker/src/spread.js`: `PUT /spread` (from the Pi, secret `SPREAD_KEY`) and `GET /spread?line=X`. A third KV document, `spread`,
+  written only by the PUT. Without the secret both answer 501; `/health` → `learntSpread` says so.
 - `vendor/`: Leaflet 1.9.4, hosted here and loaded last so a slow site can't hold up the app.
-- `tests/`: run `npm install` once, then `npm test`. There are 59 Node tests, with the real Y1 trip as a
-  fixture; encryption is cross-checked with Mozilla `http_ece`.
+- `tests/`: run `npm install` once, then `npm test`. The real Y1 trip is a
+  fixture; encryption is cross-checked with Mozilla `http_ece`. It runs the recorder's Python tests too (about 25 s;
+  skipped without Python 3.11).
 
 ## Data quirks (already learned the hard way)
 - Transitous (`api.transitous.org/api/v1`) has mostly timetable data in the UK.

@@ -1342,7 +1342,7 @@
         if (!cur || (cur.state === 'gone' && withYou(l))) return;
         const key = alertKey(l);
         const { alert, memory } = HomeLive.decideAlert(alerted[key] || null, cur, alertPrefs.min);
-        if (memory) alerted[key] = { ...memory, at: now };
+        if (memory) alerted[key] = { ...memory, at: now, ...(alert && !serverSends(l) && { own: true }) };
         if (alert) fireAlert(alert, l, cur, it, list);
       });
     }
@@ -1379,7 +1379,7 @@
       const sure = ls?.state === 'coming' && !ls.guess;
       const r = HomeLive.leaveReminder({ ...info, eta: sure ? ls.eta : undefined }, now);
       if (!r.due) continue;
-      alerted[key] = { type: 'leave', at: now };
+      alerted[key] = { type: 'leave', at: now, own: !serverSends(l) };
       alerted['#lastLeave'] = { type: 'leave', at: now };
       writeJSON(ALERTED_KEY, alerted);
       const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
@@ -1417,7 +1417,7 @@
           distanceM: here ? distM(here, { lat: l.to.lat, lon: l.to.lon }) : undefined,
         }, now);
         if (!res.due) continue;
-        alerted[key] = { type: 'alight', at: now };
+        alerted[key] = { type: 'alight', at: now, own: !serverSends(l) };
         writeJSON(ALERTED_KEY, alerted);
         const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;
         const m = HomeLive.alertMessage('alight', 0, { name, stop: l.to.name, stopsAway: live ? rl.stopsAway : undefined, due: fmtTime(new Date(res.arrive)) });
@@ -1441,8 +1441,8 @@
     const m = HomeLive.alertMessage(type, cur.delay, { name, at, stop, due, leaveAt, alt, platform: cur.platform, was: cur.was });
     const msg = [m.icon, m.title, m.body];
     showBanner(type, ...msg);
-    // With lock-screen alerts on, the server sends bus notifications; don't double up.
-    if (!serverSends(l)) notify(msg[1], msg[2], `${alertKey(l)}${type === 'platform' ? '#plat' : ''}`); // no emoji in notifications
+    // With lock-screen alerts on, the Worker sends these; don't double up. It can't tell that a bus is cancelled.
+    if (!serverSends(l) || (type === 'cancelled' && isBusLeg(l))) notify(msg[1], msg[2], `${alertKey(l)}${type === 'platform' ? '#plat' : ''}`); // no emoji in notifications
     if (alertPrefs.sound) chime(type === 'recovered' ? 'good' : 'bad');
     try { navigator.vibrate?.(type === 'recovered' ? 80 : [120, 60, 120]); } catch { /* ignore */ }
   }
@@ -1512,7 +1512,7 @@
     $('pushTest').hidden = !(alertPrefs.on && push.active);
     // Short, one line: the top of the screen is for the countdown.
     $('alertHint').textContent = !alertPrefs.on ? 'Time to leave, delays and your stop.'
-      : push.active ? 'Also on your lock screen.'
+      : push.active && !push.error ? 'Also on your lock screen.'
       : push.error ? `In the app only (lock screen: ${push.error}).`
       : perm === 'granted' ? 'In the app and as notifications.'
       : perm === 'denied' ? 'In the app only: notifications are blocked.'
@@ -1529,9 +1529,18 @@
 
   /* ---------------- lock-screen alerts (Web Push via your worker) ---------------- */
   const push = { active: false, sub: null, error: '', resend: false }; // resend: send the watch list even if it hasn't changed
-  /** The Worker sends lock-screen notifications for this leg, so the app mustn't as well. */
-  const serverSends = (l) => push.active && (isBusLeg(l) || (railReady && isTrain(l)));
-  let lastSync = readJSON(PUSH_SYNC_KEY, '');
+  let lastSync = readJSON(PUSH_SYNC_KEY, ''); // the last watch list the Worker accepted: [endpoint, min, ["leg key@…"]] as text
+  /** The Worker is watching this bus or train, so it sends the lock-screen notifications and the app mustn't as well. */
+  function serverSends(l) {
+    if (!push.active || !lastSync) return false;
+    const [endpoint, , keys] = JSON.parse(lastSync);
+    return endpoint === push.sub.endpoint && keys.some((k) => HomeLive.tripKey(k) === alertKey(l));
+  }
+  /** What the app has notified you about itself (`own`), so the Worker doesn't say it again when it takes over. */
+  function toldAbout(l) {
+    const own = (k) => (alerted[k]?.own ? alerted[k] : null);
+    return { alert: own(alertKey(l)), leave: own(`${alertKey(l)}#leave`)?.at, off: !!own(`${l.tripId}|${l.to.stopId}#off`) };
+  }
   const proxyBase = () => proxyUrl.replace(/\/$/, '');
   const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && window.isSecureContext;
   const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
@@ -1589,6 +1598,7 @@
     // Nothing planned yet: leave the Worker watching what it has, rather than wiping its list until a plan arrives.
     if (!state.lastFetch && lastSync && !atHome()) return;
     syncing = true;
+    const was = push.error;
     try {
       const now = Date.now();
       const legs = [];
@@ -1603,23 +1613,25 @@
           if (arrive + Math.max(0, lateMs(l) || 0) < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
           const leave = info && info.l === l && !isOff(l) ? { leaveAt: info.leaveAt, walkMin: info.walkMin, belled: watched.has(itKey(it)) } : {};
           if (train) {
-            legs.push({ kind: 'train', key: liveKey(l), name: `${legName(l)} train`, stop: l.from.name, at: fmtTime(new Date(sched)), sched, arrive, from: HomeLive.stationCode(l.from.stopId), to: HomeLive.stationCode(l.to.stopId), offStop: l.to.name, ...leave });
+            legs.push({ kind: 'train', key: liveKey(l), name: `${legName(l)} train`, stop: l.from.name, at: fmtTime(new Date(sched)), sched, arrive, from: HomeLive.stationCode(l.from.stopId), to: HomeLive.stationCode(l.to.stopId), offStop: l.to.name, told: toldAbout(l), ...leave });
             continue;
           }
           try {
             const profile = await getProfile(l);
             const boardIdx = HomeLive.boardingIndex(profile, l);
             const alightIdx = HomeLive.alightingIndex(profile, l, boardIdx);
-            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, directionId: l.directionId, headsign: l.headsign, withYou: withYou(l), ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
+            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, directionId: l.directionId, headsign: l.headsign, withYou: withYou(l), told: toldAbout(l), ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
           } catch { /* skip this leg */ }
         }
       }
-      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}${l.withYou ? '+' : ''}`).sort()]);
-      if (!push.resend && sig === lastSync) return;
-      await postJSON(`${proxyBase()}/push/subscribe`, { subscription: push.sub, legs: legs.slice(0, 6), min: alertPrefs.min });
-      push.resend = false;
+      legs.splice(6); // the most it takes
+      const told = (t) => `${t.alert ? 'a' : ''}${t.leave ? 'l' : ''}${t.off ? 'o' : ''}`;
+      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}${l.withYou ? '+' : ''}${told(l.told)}`).sort()]);
+      if (!push.resend && sig === lastSync) { push.error = ''; return; }
+      await postJSON(`${proxyBase()}/push/subscribe`, { subscription: push.sub, legs, min: alertPrefs.min });
+      push.resend = false; push.error = '';
       lastSync = sig; writeJSON(PUSH_SYNC_KEY, sig);
-    } catch { /* try again on the next refresh */ } finally { syncing = false; }
+    } catch { push.error = 'could not connect'; /* try again on the next refresh */ } finally { syncing = false; if (push.error !== was) renderAlertControls(); }
   }
 
   async function sendTestPush() {

@@ -229,12 +229,23 @@ function cleanTrainLeg(l) {
   if (!Number.isFinite(l.sched) || !Number.isFinite(l.arrive) || l.arrive < l.sched) return null;
   return { kind: 'train', key: l.key, name: l.name, stop: l.stop, at: l.at, from: l.from, to: l.to, sched: l.sched, arrive: l.arrive, offStop: str(l.offStop, 120) ? l.offStop : null, ...walkInfo(l) };
 }
-/** When to set off for this leg, if it's the first of the journey. */
+/** When to set off for this leg, if it's the first of the journey, and what you've been told. */
 function walkInfo(l) {
   return {
     leaveAt: Number.isFinite(l.leaveAt) ? l.leaveAt : null,
     walkMin: Number.isFinite(l.walkMin) && l.walkMin >= 0 && l.walkMin < 120 ? Math.round(l.walkMin) : null,
     belled: l.belled === true,
+    told: toldInfo(l.told),
+  };
+}
+/** What the phone has already said about this leg itself, before the Worker was watching it. */
+function toldInfo(t) {
+  const a = t && t.alert;
+  const known = a && ['late', 'early', 'ontime', 'delayed', 'gone', 'cancelled'].includes(a.type);
+  return {
+    alert: known ? { type: a.type, delay: Number.isFinite(a.delay) ? a.delay : 0, early: a.early === true, recovered: a.recovered === true, delayed: a.delayed === true } : null,
+    leave: t && Number.isFinite(t.leave) ? t.leave : null,
+    off: !!t && t.off === true,
   };
 }
 function cleanLeg(l) {
@@ -335,6 +346,12 @@ export async function runAlerts(env, now = Date.now()) {
     summary.subs++;
     const mine = (state[sub.endpoint] ||= { mem: {}, lastLeave: 0, outbox: [] });
     for (const leg of sub.legs) {
+      // Don't repeat what the phone has said itself.
+      const trip = HomeLive.tripKey(leg.key), { alert, leave, off } = leg.told || {};
+      const seen = (k, v) => { if (v && !mine.mem[k]) { mine.mem[k] = { ...v, at: now }; changed = true; return true; } };
+      seen(trip, alert);
+      if (seen(`${trip}#leave`, leave && { type: 'leave' })) mine.lastLeave = Math.max(mine.lastLeave, leave);
+      seen(offKey(leg), off && { type: 'alight' });
       if (leg.kind === 'train') {
         const late = mine.mem[`${HomeLive.tripKey(leg.key)}#arr`]?.delay || 0;
         if (leg.sched <= now + LOOKAHEAD_MIN * 60e3 && now <= leg.arrive + (late + 5) * 60e3) trainJobs.push({ sub, mine, leg });

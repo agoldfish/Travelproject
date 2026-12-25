@@ -21,7 +21,8 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   (`alightReminder`, with `alightingIndex` and the route copy reaching the get-off stop) and words them
   (`alertMessage`). `journeyOutlook` spots a late bus missing its connection; the app then asks the planner for the
   next way home from that stop (`findConnections`, `outlook`). The app keeps the journey you're on (`riding()`) watched until you arrive.
-- `sw.js`: offline shell, push handler, notification click. Bump `CACHE` when shell files change.
+- `sw.js`: offline shell, push handler, notification click. Files are served from one saved version, so phones only get a change
+  when `CACHE` is bumped, and show it the second time the app is opened. A test fails, with the fingerprint to paste, if you forget.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push
   subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has documents with one writer each:
   `subs` (phones) and `alert-state` (the cron: what's been alerted, plus failed pushes to retry). Keep it that way. `worker/dist/hometime-worker.js` is
@@ -38,9 +39,11 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - `worker/src/spread.js`: `PUT /spread` (from the Pi, secret `SPREAD_KEY`) and `GET /spread?line=X`. A third KV document, `spread`,
   written only by the PUT. Without the secret both answer 501; `/health` → `learntSpread` says so.
 - `vendor/`: Leaflet 1.9.4, hosted here and loaded last so a slow site can't hold up the app.
-- `tests/`: run `npm install` once, then `npm test`. The real Y1 trip is a
-  fixture; encryption is cross-checked with Mozilla `http_ece`. It runs the recorder's Python tests too (about 25 s;
-  skipped without Python 3.11).
+- Who notifies: the Worker, for a bus or train on the last watch list it accepted (`serverSends`); otherwise the app, which then
+  tells the Worker what it has said (`told`) so nothing is said twice. Bus cancellations are always the app's: the Worker can't see them.
+- `tests/`: run `npm install` once, then `npm test` (about 2 min). The real Y1 trip is a fixture. `app.test.mjs` runs the real
+  app in Chromium with everything faked, and is skipped without Playwright (local or global); encryption is cross-checked with
+  Mozilla `http_ece`. The recorder's Python tests run too (skipped without Python 3.11).
 
 ## Data quirks (already learned the hard way)
 - Transitous (`api.transitous.org/api/v1`) has mostly timetable data in the UK.

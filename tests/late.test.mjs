@@ -97,3 +97,11 @@ test('a bus that leaves early: you are told, unless you are at the stop or on it
   const aboard = await run({ withYou: true });
   assert.deepEqual([only(aboard, /already left/).length, only(aboard, /Get off soon/).length], [0, 1]);
 });
+
+test('the Worker does not repeat what the phone has already said itself, but does say what is new', async () => {
+  const r = new Run('A', T, { delay: 6 });
+  const told = { alert: { type: 'late', delay: 5 }, leave: T + 7 * MIN, off: false };
+  const legs = [busLeg(r, { leaveAt: T + 2 * MIN, walkMin: 8, told })];
+  assert.deepEqual(await evening({ legs, from: 8, to: 40, bus: (n) => r.vehicle(n) }), ['+24 Get off soon: Stop 20']);
+  assert.deepEqual(await evening({ legs: [busLeg(r, { told: { ...told, off: true } })], from: 8, to: 40, bus: (n) => { r.delay = n > T + 12 * MIN ? 10 : 6; return r.vehicle(n); } }), ['+13 17:10 Y1 bus is now 10 min late']);
+});

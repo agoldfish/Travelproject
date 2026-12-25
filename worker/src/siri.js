@@ -7,10 +7,10 @@ export const MAX_AGE_MIN = 10;
 const TIMEOUT_MS = 8000;
 
 /**
- * Buses on one route inside a box. box = [minLat, maxLat, minLon, maxLon].
+ * Buses on one route, or several (an array), inside a box. box = [minLat, maxLat, minLon, maxLon].
  * Throws on network/HTTP errors.
  */
-export async function fetchVehicles(apiKey, line, box, { cacheTtl, now = Date.now() } = {}) {
+export async function fetchVehicles(apiKey, lines, box, { cacheTtl, now = Date.now() } = {}) {
   const [minLat, maxLat, minLon, maxLon] = box;
   // BODS wants minLon,minLat,maxLon,maxLat (longitude first).
   const url = `${BODS}?boundingBox=${minLon},${minLat},${maxLon},${maxLat}&api_key=${encodeURIComponent(apiKey)}`;
@@ -29,42 +29,48 @@ export async function fetchVehicles(apiKey, line, box, { cacheTtl, now = Date.no
     res = await get();
   }
   if (!res.ok) { const e = new Error(`BODS replied ${res.status}`); e.status = res.status; throw e; }
-  const want = String(line).toLowerCase();
+  const want = [lines].flat().map((l) => String(l).toLowerCase());
   const oldest = now - MAX_AGE_MIN * 60e3;
   return parseSiriVm(await res.text(), want).filter((v) => !(Date.parse(v.recordedAt) < oldest));
 }
 
 /**
- * Extracts the useful bits of every <VehicleActivity> in a SIRI-VM document. With `want` (a lower-case
- * route number), other routes are skipped before reading the rest of their fields: most of an area's
- * buses are on other routes, and the Worker's free plan allows very little processor time.
+ * Extracts the useful bits of every <VehicleActivity> in a SIRI-VM document. With `want` (lower-case route
+ * numbers), other routes are skipped after reading only their route number: most of an area's buses are on
+ * other routes, and the Worker's free plan allows 10 ms of processor time. That's also why this steps through
+ * the text with indexOf: matching each block with a pattern took several times longer.
  */
 export function parseSiriVm(xml, want) {
   const out = [];
-  const blocks = xml.match(/<(?:\w+:)?VehicleActivity\b[^>]*>[\s\S]*?<\/(?:\w+:)?VehicleActivity>/g) || [];
-  for (const b of blocks) {
-    const lineRef = tag(b, 'LineRef');
-    const line = tag(b, 'PublishedLineName') || lineRef || '';
-    if (want && line.toLowerCase() !== want && String(lineRef || '').toLowerCase() !== want) continue;
-    const lat = num(tag(b, 'Latitude'));
-    const lon = num(tag(b, 'Longitude'));
+  const wanted = want && new Set([want].flat());
+  const p = /<(\w+:)?VehicleActivity[\s>]/.exec(xml)?.[1] || ''; // namespace prefix, if the feed uses one
+  const open = `<${p}VehicleActivity`, close = `</${p}VehicleActivity>`;
+  for (let at = 0, end; (at = xml.indexOf(open, at)) >= 0; at = end) {
+    end = xml.indexOf(close, at);
+    if (end < 0) break; // cut short
+    const tag = (name) => field(xml, p + name, at, end);
+    const lineRef = tag('LineRef');
+    const line = tag('PublishedLineName') || lineRef || '';
+    if (wanted && !wanted.has(line.toLowerCase()) && !wanted.has((lineRef || '').toLowerCase())) continue;
+    const lat = num(tag('Latitude'));
+    const lon = num(tag('Longitude'));
     if (lat == null || lon == null || (lat === 0 && lon === 0)) continue;
     out.push({
       line,
       lineRef,
-      direction: tag(b, 'DirectionRef'),
-      operator: tag(b, 'OperatorRef'),
-      origin: clean(tag(b, 'OriginName')),
-      originRef: tag(b, 'OriginRef'),
-      destinationRef: tag(b, 'DestinationRef'),
-      destination: clean(tag(b, 'DestinationName')),
-      originAimedDeparture: tag(b, 'OriginAimedDepartureTime'),
+      direction: tag('DirectionRef'),
+      operator: tag('OperatorRef'),
+      origin: clean(tag('OriginName')),
+      originRef: tag('OriginRef'),
+      destinationRef: tag('DestinationRef'),
+      destination: clean(tag('DestinationName')),
+      originAimedDeparture: tag('OriginAimedDepartureTime'),
       lat,
       lon,
-      bearing: num(tag(b, 'Bearing')),
-      recordedAt: tag(b, 'RecordedAtTime'),
-      vehicleRef: tag(b, 'VehicleRef'),
-      journeyRef: tag(b, 'DatedVehicleJourneyRef') || tag(b, 'VehicleJourneyRef'),
+      bearing: num(tag('Bearing')),
+      recordedAt: tag('RecordedAtTime'),
+      vehicleRef: tag('VehicleRef'),
+      journeyRef: tag('DatedVehicleJourneyRef') || tag('VehicleJourneyRef'),
     });
   }
   // BODS sometimes repeats a vehicle; keep its newest report.
@@ -77,13 +83,18 @@ export function parseSiriVm(xml, want) {
   return [...latest.values()];
 }
 
-const tagRe = new Map(); // field name → its pattern, made once
-function tag(s, name) {
-  let re = tagRe.get(name);
-  if (!re) tagRe.set(name, (re = new RegExp(`<(?:\\w+:)?${name}\\b[^>]*>([^<]*)</(?:\\w+:)?${name}>`)));
-  const m = re.exec(s);
-  return m ? decode(m[1].trim()) : null;
+/** Text of the first <name> between two places in the document, or null. */
+function field(xml, name, from, to) {
+  for (let i = from; (i = xml.indexOf(`<${name}`, i)) >= 0 && i < to;) {
+    i += name.length + 1;
+    const c = xml.charCodeAt(i);
+    if (c !== 62 && c > 32) continue; // a longer name that starts the same
+    const start = xml.indexOf('>', i) + 1, end = xml.indexOf('<', start);
+    if (start === 0 || end < 0 || end > to) return null;
+    if (xml.startsWith(`</${name}>`, end)) return decode(xml.slice(start, end).trim());
+  }
+  return null;
 }
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const clean = (v) => (v ? v.replace(/_/g, ' ') : v);
-const decode = (v) => v.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+const decode = (v) => (!v.includes('&') ? v : v.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&'));

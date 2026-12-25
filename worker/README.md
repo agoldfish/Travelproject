@@ -99,7 +99,8 @@ has 60 buses behind it, both use built-in estimates. *Change* (or *Options* in t
 - **Requests:** the timer uses about 1,440 of the 100,000 free requests a day.
 - **Storage writes:** the Worker only writes to storage when something changes (a new watch list or an
   alert), which stays well inside the 1,000 free writes a day.
-- **CPU time:** each run must finish within the free plan's 10 ms of CPU time. If the Worker's logs
+- **CPU time:** each run must finish within the free plan's 10 ms of CPU time. Most of it goes on reading
+  BODS's answer (every bus in the area), so routes over the same ground share one download. If the Worker's logs
   show "exceeded CPU" errors (for example while watching several routes at once), the $5-a-month
   Workers Paid plan removes the problem.
 

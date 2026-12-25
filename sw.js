@@ -1,7 +1,7 @@
 // Saves the app's files so it opens instantly; journey data always comes from the network.
 // Phones get changed files only when CACHE changes. Bump it, and update the fingerprint (a test fails, and says what to put, if you forget).
-const CACHE = 'hometime-v25';
-// files: 8fb5297f8adf
+const CACHE = 'hometime-v26';
+// files: d277a822a70c
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'live.js', 'odds.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png',
   'compact/', 'compact/index.html', 'compact/compact.css', 'compact/compact.js', 'compact/manifest.webmanifest'];
 

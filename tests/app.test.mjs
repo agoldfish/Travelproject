@@ -57,7 +57,7 @@ onPhone('a late bus you can no longer reach is let go', async (open) => {
 onPhone('"time to leave" for a late bus comes later, once, even after its planned leaving time', async (open) => {
   const a = new Run('A', T - 6 * MIN, { delay: 6 }), b = new Run('B', T + 30 * MIN);
   // Leave 17:02 for the 17:04, really coming 17:10, with a long wait if you miss it: so leave at about 17:06.
-  const p = await open({ runs: [a, b], plan: plannerWith(afterWalk(a, 2), afterWalk(b, 2)) }, { pos: WALK_AWAY });
+  const p = await open({ runs: [a, b], plan: plannerWith(afterWalk(a, 2), afterWalk(b, 2)) }, { pos: [51.4885, -2.58] });
   await p.until(T + 4 * MIN);
   assert.match(await p.hero(), /Leave in \| .* 6 min late/);
   assert.ok(!(await p.banners()).some((x) => /Time to leave/.test(x)));
@@ -254,6 +254,7 @@ onPhone('a long wait for the next bus: leave earlier, say why, and the alert and
   assert.match(await p.hero(), /^Leave in \| 7:\d\d/); // at 17:09, not 17:14
   assert.equal(await p.text('#heroWhy'), 'Next one is 30 min later, so this leaves 5 min in hand');
   assert.match(await p.text('.steps'), /17:09\s+Walk 6 min/);
+  assert.deepEqual(await p.banners(), [], 'no reminder yet');
   const leg = p.sim.subs.at(-1).legs[0];
   assert.deepEqual([leg.walkSec, leg.gapMin], [360, 30]);
   await p.until(T + 8 * MIN);
@@ -297,7 +298,7 @@ onPhone('a tight change: how likely, and what follows, before you miss it; few p
   await p.go(MIN);
   assert.match(await p.text('.js-missed'), /^Tight change: about 1 in [3-5] to miss it\. Next is the 17:50, home 18:06\.$/);
   assert.match(await p.hero(), /Home 17:46, or 18:06 if you miss the change/);
-  assert.equal(await p.text('.js-or'), 'or 18:06');
+  assert.match(await p.text('.arrive'), /^Home\s+17:46\s+or 18:06$/);
   await p.go(5 * MIN);
   assert.equal(p.sim.plans.filter((x) => x.onward).length, 1);
   const q = await open({ runs: [a], plan: (x) => (x.onward ? [next('t2', 50)] : plannerWith(j)(x)) }, { pos: at(10), page: 'compact/index.html' });

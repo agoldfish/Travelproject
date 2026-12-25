@@ -439,7 +439,7 @@
       const dep = new Date(l.startTime);
       if (!isTransit(l.mode)) {
         const dist = l.distance ? ` · ${(l.distance / 1000).toFixed(1)} km` : '';
-        return `<li class="leg walk"><span class="what">Walk ${fmtDur(l.duration)}<span class="muted">${dist}</span> to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}</span><span class="when">${fmtTime(dep)}</span></li>`;
+        return `<li class="leg walk"><span class="what">Walk ${fmtDur(l.duration)}<span class="muted">${dist}</span> to ${esc(l.to.name === 'END' ? 'home' : l.to.name)}</span><span class="when${l === it.legs[0] ? ' js-start' : ''}">${fmtTime(dep)}</span></li>`;
       }
       const d = delayInfo(l.from, 'departure');
       let tag;
@@ -459,7 +459,7 @@
     const fb = firstBus(it);
     return `<li class="card" data-key="${esc(itKey(it))}" data-bus="${fb ? esc(liveKey(fb)) : ''}">
       <div class="card-top">
-        <div class="leave"><span class="js-leave">${leaveText(start)}</span><small>${fmtTime(start)} · ${fmtDur(total)} · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
+        <div class="leave"><span class="js-leave">${leaveText(start)}</span><small><span class="js-start">${fmtTime(start)}</span> · <span class="js-dur">${fmtDur(total)}</span> · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
         <div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${cancelled ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(end)}</span></span></div>
         <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about this journey"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg></button>
       </div>
@@ -473,7 +473,7 @@
   const cardAttrs = (it) => { const fb = firstBus(it); return `data-bus="${fb ? esc(liveKey(fb)) : ''}"`; };
   const homeByHTML = (it) => {
     const live = it.legs.some((l) => l.realTime);
-    return `<div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${it.legs.some((l) => l.cancelled) ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(new Date(it.endTime))}</span></span><small class="js-or" hidden></small></div>`;
+    return `<div class="arrive"><small class="js-by">Home by</small><span class="t"><span class="chip js-chip" title="${it.legs.some((l) => l.cancelled) ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(new Date(it.endTime))}</span></span><small class="js-or" hidden></small></div>`;
   };
   const badgeHTML = (l) => `<span class="badge" style="background:${legColor(l)};color:${legText(l)}">${esc(legName(l))}</span>`;
   const BELL = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg>';
@@ -584,13 +584,15 @@
       if (!it) return;
       const s = leaveAtOf(it), out = outlook(it), e = out.end;
       el.querySelector('.js-leave').textContent = cancelledFirst(it) && !(rideKey && i === 0) ? 'Cancelled' : state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : rideKey && i === 0 ? (e ? toGoText(e) : 'On the way') : leaveText(new Date(s));
+      el.querySelectorAll('.js-start').forEach((x) => { x.textContent = fmtTime(new Date(s)); }); // plain view
+      if (e && el.querySelector('.js-dur')) el.querySelector('.js-dur').textContent = fmtDur((e - s) / 1000);
       const homeBy = el.querySelector('.js-home');
       if (homeBy) homeBy.textContent = homeByText(out);
       const missed = el.querySelector('.js-missed');
       const tight = tightChange(it), said = out.missed ? missedText(out) : tight ? tightText(tight) : '';
       if (missed) { missed.hidden = !said; missed.textContent = said; missed.classList.toggle('tight', !out.missed); }
       const or = el.querySelector('.js-or'), later = or && laterHome(it);
-      if (or) { or.hidden = !later; or.textContent = later ? `or ${fmtTime(new Date(later))}` : ''; }
+      if (or) { el.querySelector('.js-by').textContent = later ? 'Home' : 'Home by'; or.hidden = !later; or.textContent = later ? `or ${fmtTime(new Date(later))}` : ''; }
       const dot = el.querySelector('.progress-dot');
       if (!dot) return;
       const now = Date.now();
@@ -865,7 +867,7 @@
   /* ---------------- when to leave ----------------
    * HomeOdds.leaveTime does the sum, here and in the Worker. This finds what it needs and keeps the answer steady.
    */
-  const steady = new Map(); // itKey → { at, gap } as last shown
+  const steady = new Map(); // itKey → { at, gap } as last shown, and when we first had one (since)
   /** Minutes from this journey's bus to the next one you could take instead if you missed it, or null if none is known. */
   function gapAfter(it, l) {
     const t = arrivalAt(l).t;
@@ -893,7 +895,7 @@
     if (!plan) return null;
     // Earlier at once, but later only by a minute or more, so the countdown doesn't wobble.
     if (was && plan.at > was.at && plan.at < was.at + 60e3) plan.at = was.at;
-    steady.set(key, { at: plan.at, gap });
+    steady.set(key, { at: plan.at, gap, since: was?.since ?? Date.now() });
     return { ...plan, match };
   }
   /** What today's timetable and live times alone would say, and the time to leave for journeys with no walk. */
@@ -1564,6 +1566,8 @@
       const ls = isBusLeg(l) ? state.live.get(liveKey(l)) : null;
       const sure = ls?.state === 'coming' && !ls.guess;
       const plan = leavePlan(it);
+      // Just opened: the bus may be late, so hear where it is before going by the timetable.
+      if (proxyUrl && isBusLeg(l) && !ls && plan && now - steady.get(itKey(it)).since < 20e3) continue;
       const r = HomeLive.leaveReminder({ ...info, eta: ls?.state === 'coming' ? ls.eta : undefined, at: plan?.at }, now);
       if (!r.due) continue;
       alerted[key] = { type: 'leave', at: now, own: !serverSends(l) };

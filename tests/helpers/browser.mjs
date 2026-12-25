@@ -96,6 +96,7 @@ export async function openPhone(world, { start = T, pos = at(10), push = false, 
     banners: () => page.evaluate(() => [...document.querySelectorAll('.alert')].map((x) => x.innerText.replace(/\n/g, ' '))),
     notes: () => page.evaluate(() => window.__notes.map((n) => n.title)),
     js: (f) => page.evaluate(f),
+    shot: (path) => page.screenshot({ path }),
     /** The buses and trains the Worker was last told to watch. */
     watching: () => sim.subs.at(-1)?.legs.map((l) => l.key.split('|')[0]),
     close: () => ctx.close(),

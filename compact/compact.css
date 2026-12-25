@@ -135,3 +135,4 @@
 .compact .pill.ghost { background: var(--card); color: var(--ink); }
 .compact .alert-toggle.on, .compact .bell.on { background: var(--ink); border-color: var(--ink); color: var(--card); }
 .compact .suggestions { box-shadow: none; border: 1.5px solid var(--line); }
+.compact .missed.tight { color: var(--ink); } /* a warning, not a miss */

@@ -21,6 +21,12 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   (`alightReminder`, with `alightingIndex` and the route copy reaching the get-off stop) and words them
   (`alertMessage`). `journeyOutlook` spots a late bus missing its connection; the app then asks the planner for the
   next way home from that stop (`findConnections`, `outlook`). The app keeps the journey you're on (`riding()`) watched until you arrive.
+- `odds.js`: how sure we are (`HomeOdds`; no DOM, shared with the Worker). `leaveTime` is the one sum for when to leave: due time minus walk
+  minus minutes in hand, more for a long gap to the next one or an uncertain time. The ring, cards, alert and Worker reminder all use it;
+  the app sends `walkSec` and `gapMin` with the watch list. `leavePlan` in `app.js` keeps it steady (later only by a minute or more).
+  The planner (MOTIS) adds no slack of its own, but rounds the walk to the stop up to a whole minute (read in its source, not checked live).
+  `tightChange` warns of a change you may miss, and `findConnections` asks what follows it beforehand (at most 3 journeys, every 10 min).
+  `stopAdvice` is the one instruction at the stop. `learnSpreads` fetches `/spread` once a day per route; all works without it.
 - `sw.js`: offline shell, push handler, notification click. Files are served from one saved version, so phones only get a change
   when `CACHE` is bumped, and show it the second time the app is opened. A test fails, with the fingerprint to paste, if you forget.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push

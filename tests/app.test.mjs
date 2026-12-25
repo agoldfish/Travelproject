@@ -64,3 +64,33 @@ onPhone('"time to leave" for a late bus comes later, once, even after its planne
   await p.until(T + 9 * MIN);
   assert.equal((await p.banners()).filter((x) => /Time to leave for the 17:08/.test(x)).length, 1);
 });
+
+/** At stop 10 for the 17:05, then on it. */
+async function board(p, a) {
+  await p.until(T + 5 * MIN);
+  await p.ride(a, 100e3);
+  assert.match(await p.hero(), /You're on the Y1/);
+}
+const thenTrain = (a, id, dep) => journey(a.leg(10, 20), walk(T + 15 * MIN, T + 17 * MIN), train(id, T + dep * MIN, T + (dep + 12) * MIN), walk(T + (dep + 12) * MIN, T + (dep + 16) * MIN, END));
+
+onPhone('on a bus that will miss its train, the app finds the next one and moves "home by"', async (open) => {
+  const a = new Run('A', T - 5 * MIN), b = new Run('B', T + 15 * MIN);
+  const next = journey(walk(T + 24 * MIN, T + 26 * MIN), train('t2', T + 34 * MIN, T + 46 * MIN), walk(T + 46 * MIN, T + 50 * MIN, END));
+  const p = await open({ runs: [a, b], plan: (q) => (q.onward ? [next] : plannerWith(thenTrain(a, 't1', 19), fromStop(b))(q)) });
+  await board(p, a);
+  assert.match(await p.hero(), /Home by 17:35/);
+  for (let i = 0; i < 24; i++) { a.delay += 0.25; await p.ride(a, 20e3, 20e3); } // loses 6 minutes in traffic
+  assert.match(await p.hero(), /You're on the Y1 .*Home by 17:50/);
+  assert.match(await p.text('.js-missed'), /Too late for the 17:19 .*Next: 17:34/);
+});
+
+onPhone('on the bus, you still hear that the train you change to is cancelled, even with nothing else running', async (open) => {
+  const a = new Run('A', T - 5 * MIN);
+  let cancelled = false;
+  const p = await open({ runs: [a], plan: (q) => (q.onward ? [] : plannerWith(thenTrain(a, 't1', 24))(q)), trains: () => [{ std: '17:24', etd: cancelled ? 'Cancelled' : 'On time', sta: '17:36', eta: 'On time', platform: '4', cancelled }] });
+  await board(p, a);
+  cancelled = true;
+  await p.ride(a, 100e3);
+  assert.equal((await p.banners()).filter((x) => /17:24 GWR train is cancelled/.test(x)).length, 1);
+  assert.match(await p.hero(), /You're on the Y1 .*Home by –/);
+});

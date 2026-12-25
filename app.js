@@ -887,7 +887,7 @@
     const tr = trainNow(l);
     if (tr) return tr.cancelled ? { cancelled: true } : tr.delayMin == null ? null : { dep: tr.delayMin * 60e3, arr: tr.arrDelayMin * 60e3 };
     if (!isBusLeg(l)) return null;
-    const ls = state.live.get(liveKey(l));
+    const ls = state.ride.has(liveKey(l)) ? null : state.live.get(liveKey(l)); // on board, its status at your stop is out of date
     if (ls?.state === 'coming') return ls.guess && !guesses ? null : ls.eta - ls.sched;
     return lastDelay.get(liveKey(l)) ?? null;
   }
@@ -920,8 +920,13 @@
     const l = o.next.legs.find((x) => isTransit(x.mode));
     return `${lost} ${l ? `Next: ${legLabel(l)} from ${l.from.name}${trainNow(l)?.platform || l.from.track ? `, plat ${trainNow(l)?.platform || l.from.track}` : ''}` : 'Walk from there'}, home by ${fmtTime(new Date(o.end))}.`;
   }
+  /** The journeys you could take, and the one you're on: its connections still matter. */
+  function withRide() {
+    const r = riding(), list = visible();
+    return r && !list.some((it) => itKey(it) === itKey(r)) ? [r, ...list] : list;
+  }
   async function findConnections() {
-    await Promise.all(visible().map(async (it) => {
+    await Promise.all(withRide().map(async (it) => {
       const { missed } = HomeLive.journeyOutlook(it.legs, legDelay);
       if (!missed?.from) return;
       const key = onwardKey(it, missed), had = onward.get(key), now = Date.now();
@@ -961,7 +966,7 @@
       const now = Date.now();
       const legs = [];
       const seen = new Set();
-      for (const it of visible()) {
+      for (const it of withRide()) {
         for (const l of it.legs) {
           if (!isBusLeg(l) || seen.has(liveKey(l))) continue;
           const dep = +new Date(l.from.scheduledDeparture || l.startTime);
@@ -1055,7 +1060,7 @@
     const now = Date.now();
     if (!proxyUrl || !HOME || now < railOffUntil || (document.hidden && !alertPrefs.on)) return;
     const pairs = new Map(), seen = new Set();
-    for (const it of visible()) {
+    for (const it of withRide()) {
       const plans = [it, outlook(it).next].filter(Boolean);
       for (const l of plans.flatMap((p) => p.legs)) {
         if (!isTrain(l) || seen.has(liveKey(l))) continue;
@@ -1222,7 +1227,8 @@
   let ridingNow = null;   // { it, until }
   let lastNext = null;
   function riding() {
-    if (ridingNow && Date.now() > ridingNow.until) ridingNow = null;
+    // If it has got later since you boarded, keep it for longer.
+    if (ridingNow && Date.now() > Math.max(ridingNow.until, (outlook(ridingNow.it).end || 0) + 10 * 60e3)) ridingNow = null;
     return ridingNow ? ridingNow.it : null;
   }
   let waitingAt = null;   // { it, l, at } the bus you're standing at the stop for, and when we last saw that
@@ -1286,7 +1292,7 @@
   function checkAlerts() {
     if (!alertPrefs.on || !HOME || atHome()) return;
     const list = visible();
-    if (!list.length) return;
+    if (!list.length && !riding()) return;
     const now = Date.now();
     for (const it of watchedJourneys(list)) {
       it.legs.forEach((l) => {

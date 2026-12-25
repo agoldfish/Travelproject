@@ -818,8 +818,110 @@ async function checkVapid({ publicKey, privateKey, subject }) {
   return "ok";
 }
 
+// worker/src/spread.js
+var SPREAD_KV = "spread";
+var MAX_BYTES = 1e5;
+var MIN_KEY = 24;
+var MAX_ROUTES = 40;
+var CELL = /^(exact|near|timetable|train)\|(0-5|5-10|10-20|20\+)$/;
+var LINE = /^[A-Z0-9]{1,8}$/;
+var secret = (env) => typeof env.SPREAD_KEY === "string" ? env.SPREAD_KEY.trim() : "";
+var spreadReady = (env) => secret(env).length >= MIN_KEY && !!env.SUBS;
+async function spreadHealth(env) {
+  if (!secret(env)) return "off (SPREAD_KEY is not set)";
+  if (secret(env).length < MIN_KEY) return `off (SPREAD_KEY is shorter than ${MIN_KEY} characters)`;
+  if (!env.SUBS) return "off (no SUBS storage)";
+  try {
+    const t = await env.SUBS.get(SPREAD_KV, "json");
+    return t ? `ok, made ${t.made} from ${t.days} days` : "on, nothing received yet";
+  } catch {
+    return "on, but storage could not be read";
+  }
+}
+async function keyMatches(request, env) {
+  const given = /^Bearer (\S{1,512})$/.exec(request.headers.get("Authorization") || "")?.[1] || "";
+  const hash = async (s) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+  const [a, b] = await Promise.all([hash(given), hash(secret(env))]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+async function readLimited(request) {
+  if (Number(request.headers.get("Content-Length")) > MAX_BYTES) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader(), decoder = new TextDecoder();
+  let size = 0, text2 = "";
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) return text2 + decoder.decode();
+    size += value.byteLength;
+    if (size > MAX_BYTES) {
+      reader.cancel().catch(() => {
+      });
+      return null;
+    }
+    text2 += decoder.decode(value, { stream: true });
+  }
+}
+var isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var only = (o, keys) => Object.keys(o).every((k) => keys.includes(k));
+function checkCells(cells) {
+  if (!isObject(cells)) return "cells must be an object";
+  for (const [k, c] of Object.entries(cells)) {
+    if (!CELL.test(k)) return "unknown cell name";
+    if (!isObject(c) || !only(c, ["n", "q"])) return `${k}: needs n and q only`;
+    if (!Number.isInteger(c.n) || c.n < 1 || c.n > 1e7) return `${k}: n must be a whole number`;
+    if (!Array.isArray(c.q) || c.q.length !== 19 || !c.q.every((x) => Number.isFinite(x) && Math.abs(x) <= 180)) return `${k}: q must be 19 numbers of minutes`;
+    if (c.q.some((x, i) => i && x < c.q[i - 1])) return `${k}: q must not go down`;
+  }
+  return null;
+}
+function checkSpread(t) {
+  if (!isObject(t) || !only(t, ["v", "made", "days", "cells", "routes"])) return "needs v, made, days, cells and routes only";
+  if (t.v !== 1) return "v must be 1";
+  const made = typeof t.made === "string" && /^\d{4}-\d\d-\d\d$/.test(t.made) ? /* @__PURE__ */ new Date(`${t.made}T00:00:00Z`) : null;
+  if (!made || Number.isNaN(+made) || made.toISOString().slice(0, 10) !== t.made) return "made must be a date like 2026-12-25";
+  if (!Number.isInteger(t.days) || t.days < 1 || t.days > 366) return "days must be 1 to 366";
+  const bad = checkCells(t.cells);
+  if (bad) return bad;
+  if (!isObject(t.routes)) return "routes must be an object";
+  const lines = Object.keys(t.routes);
+  if (lines.length > MAX_ROUTES) return "too many routes";
+  for (const line of lines) {
+    if (!LINE.test(line)) return "route names must be capitals and digits, like Y1";
+    const wrong = checkCells(t.routes[line]);
+    if (wrong) return `a route: ${wrong}`;
+  }
+  return null;
+}
+async function putSpread(request, env, json2) {
+  const headers = { "Cache-Control": "no-store" };
+  if (!spreadReady(env)) return json2({ error: "learnt spreads are not set up on this worker" }, 501, headers);
+  if (!await keyMatches(request, env)) return json2({ error: "wrong key" }, 401, headers);
+  const text2 = await readLimited(request);
+  if (text2 == null) return json2({ error: "too large" }, 413, headers);
+  let table2;
+  try {
+    table2 = JSON.parse(text2);
+  } catch {
+    return json2({ error: "bad JSON" }, 400, headers);
+  }
+  const wrong = checkSpread(table2);
+  if (wrong) return json2({ error: wrong }, 400, headers);
+  await env.SUBS.put(SPREAD_KV, JSON.stringify(table2));
+  return json2({ ok: true, cells: Object.keys(table2.cells).length, routes: Object.keys(table2.routes).length }, 200, headers);
+}
+async function getSpread(url, env, json2, cors) {
+  if (!spreadReady(env)) return json2({ error: "learnt spreads are not set up on this worker" }, 501, cors);
+  const line = (url.searchParams.get("line") || "").trim().toUpperCase();
+  if (!LINE.test(line)) return json2({ error: "line must be a route number like Y1" }, 400, cors);
+  const t = await env.SUBS.get(SPREAD_KV, "json") || { v: 1, made: null, days: 0, cells: {}, routes: {} };
+  const routes = Object.hasOwn(t.routes, line) ? { [line]: t.routes[line] } : {};
+  return json2({ v: t.v, made: t.made, days: t.days, cells: t.cells, routes }, 200, { ...cors, "Cache-Control": "private, max-age=3600" });
+}
+
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-23a";
+var WORKER_VERSION = "2026-12-25a";
 var CACHE_SECONDS = 10;
 var TRAIN_CACHE_SECONDS = 30;
 var BACKUP_SECONDS = 300;
@@ -847,14 +949,17 @@ var index_default = {
     };
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     const isHealth = request.method === "GET" && (url.pathname === "/" || url.pathname === "/health");
-    if (!originOk && !isHealth) return json({ error: "origin not allowed" }, 403, cors);
+    const isUpload = request.method === "PUT" && url.pathname === "/spread";
+    if (!originOk && !isHealth && !isUpload) return json({ error: "origin not allowed" }, 403, cors);
     try {
+      if (isUpload) return await putSpread(request, env, json);
       if (request.method === "GET") {
         if (url.pathname === "/" || url.pathname === "/health") {
           return json(await health(env), 200, cors);
         }
         if (url.pathname === "/vehicles") return await vehiclesRoute(url, env, ctx, cors);
         if (url.pathname === "/trains") return await trainsRoute(url, env, ctx, cors);
+        if (url.pathname === "/spread") return await getSpread(url, env, json, cors);
         if (url.pathname === "/push/key") {
           if (!pushReady(env)) return json({ error: "push alerts are not set up on this worker" }, 501, cors);
           return json({ publicKey: vapid(env).publicKey }, 200, cors);
@@ -898,6 +1003,7 @@ async function health(env) {
     version: WORKER_VERSION,
     keyConfigured: checks.BODS_API_KEY,
     liveTrains: await checkRail(env),
+    learntSpread: await spreadHealth(env),
     pushConfigured: pushReady(env),
     checks,
     missing,

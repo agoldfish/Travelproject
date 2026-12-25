@@ -535,7 +535,8 @@
       case 'leave': {
         const walk = info.walkMin ? `Walk ${info.walkMin} min to ${info.stop}.` : `Head to ${info.stop}.`;
         const live = delay > 0 ? ` It's running ${delay} min late, and this already allows for that.` : delay < 0 ? ` It's running ${-delay} min early.` : '';
-        return { icon: '🚶', title: `Time to leave for the ${t}`, body: walk + live };
+        const why = info.why ? ` ${info.why}.` : '';
+        return { icon: '🚶', title: `Time to leave for the ${t}`, body: walk + live + why };
       }
       default: return null;
     }
@@ -549,6 +550,7 @@
    *   held:       a late bus has already put this reminder off. If it then makes up time, still say so while you could catch it
    * A late bus gives you extra time, minus a minute's safety margin; an early bus brings it forward,
    * plus a minute's margin (see leaveShift, also used by the app's countdown).
+   *   at:         when to leave, if HomeOdds.leaveTime has worked it out; it then replaces the sums above
    * Returns { at, due }: `at` is when to leave; `due` is true when the reminder should fire now
    * (from 30 s before `at` until 3 min after it, or after the planned time if the bus is early).
    */
@@ -563,10 +565,10 @@
     return d > 60e3 || d <= -60e3 ? d - 60e3 : 0;
   }
 
-  function leaveReminder({ leaveAt, boardSched, eta, held = false }, now = Date.now()) {
+  function leaveReminder({ leaveAt, boardSched, eta, held = false, at: best }, now = Date.now()) {
     if (!Number.isFinite(leaveAt) || !Number.isFinite(boardSched)) return { at: NaN, due: false };
     const shift = leaveShift(eta, boardSched);
-    const at = leaveAt + shift;
+    const at = Number.isFinite(best) ? best : leaveAt + shift;
     // An early bus can put `at` in the past by the time we see it: still say so while you could catch it.
     const due = now >= at - 30e3 && (held || now <= Math.max(at, leaveAt) + 3 * 60e3) && now < boardSched + shift;
     return { at, due };

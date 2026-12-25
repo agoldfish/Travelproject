@@ -147,6 +147,49 @@
     };
   }
 
+  /* ---------------- when to leave ---------------- */
+
+  const margins = new Map(); // the same few answers are wanted every second
+  function marginFor(gapMin, spread) {
+    const key = `${gapMin}|${spread.q.join()}`;
+    if (!margins.has(key)) {
+      if (margins.size > 100) margins.clear();
+      margins.set(key, leaveMargin({ gapMin, spread }).margin);
+    }
+    return margins.get(key);
+  }
+
+  /**
+   * When to set off for a bus or train. The app's countdown, its alert and the Worker's reminder all use this.
+   *   due: when it should reach the stop, by the best information there is; walkSec: the walk there
+   *   gapMin: minutes to the next one that would get you home (unknown counts as 30)
+   *   match, route, model: as spreadFor
+   * It works from the walk, not from when the planner says to start. The planner (MOTIS) puts nothing in hand on
+   * purpose: it starts you at departure minus the walk (nigiri, start_times.cc). It does round the walk up to a whole
+   * minute (motis, endpoints/routing.cc), so there can be up to a minute more in hand than we say. Whether the walk
+   * it sends has already been rounded is not known, so that part isn't taken off.
+   * Returns null if a time is missing, else { at, latest, gapMin }: `at` is the best time to leave, and leaving
+   * after `latest` means running.
+   */
+  function leaveTime(opts) {
+    const { due, walkSec, gapMin, match, route, model } = obj(opts);
+    const walk = num(walkSec, NaN), latest = when(due) - walk * 1000;
+    if (!Number.isFinite(latest) || walk < 0) return null;
+    const gap = num(gapMin, 0) > 0 ? gapMin : null;
+    // How far out the time will be when you set off, not now: otherwise it would drift as the bus gets nearer.
+    const spread = spreadFor(model, { match, route, aheadMin: walk / 60 + 2 });
+    return { at: latest - marginFor(gap, spread) * MIN, latest, gapMin: gap };
+  }
+  /** When to leave as things stand: never in the past while a walk would still get you there. */
+  const leaveBy = (plan, now) => Math.max(plan.at, Math.min(now, plan.latest));
+  /** Why it isn't the time you'd get from the walk alone (`plain`): one line, or '' if that's within a minute. */
+  function leaveWhy(plan, plain, now) {
+    const inHand = plan ? Math.floor((plan.latest - leaveBy(plan, now)) / MIN + 1e-6) : 0;
+    if (inHand < 1 || !(Math.abs(plan.at - plain) >= MIN)) return '';
+    const left = `leaves ${inHand} min in hand`;
+    return plan.gapMin ? `Next one is ${Math.max(1, Math.round(plan.gapMin))} min later, so this ${left}` : `This ${left}`;
+  }
+
   /* ---------------- changing buses ---------------- */
 
   /**
@@ -305,7 +348,23 @@
     return SAY.reduce((a, b) => (Math.abs(b[0] - chance) < Math.abs(a[0] - chance) ? b : a))[1];
   }
 
-  const api = { spreadFor, leaveMargin, catchChance, connection, homeRange, boardingAdvice, words };
+  /** The chance of missing something, to finish a sentence: "about 1 in 4 to miss it". */
+  function missWords(chance) {
+    const w = words(chance);
+    return !w ? '' : w === 'about even' ? 'about even odds of missing it' : /^\d/.test(w) ? `about ${w} to miss it` : `${w} to miss it`;
+  }
+
+  /** How many buses the learnt figures rest on: the biggest group in use. 0 while everything is still an estimate. */
+  function learntFrom(models) {
+    let n = 0;
+    for (const m of Array.isArray(models) ? models : []) {
+      if (obj(m).v !== 1) continue;
+      for (const cells of [m.cells, ...Object.values(obj(m.routes))]) for (const c of Object.values(obj(cells))) if (num(obj(c).n, 0) >= ENOUGH && goodQuantiles(c.q)) n = Math.max(n, c.n);
+    }
+    return n;
+  }
+
+  const api = { spreadFor, leaveMargin, leaveTime, leaveBy, leaveWhy, missWords, learntFrom, catchChance, connection, homeRange, boardingAdvice, words };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomeOdds = api;
 })(typeof self !== 'undefined' ? self : this);

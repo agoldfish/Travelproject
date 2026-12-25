@@ -1001,7 +1001,17 @@ function walkInfo(l) {
   return {
     leaveAt: Number.isFinite(l.leaveAt) ? l.leaveAt : null,
     walkMin: Number.isFinite(l.walkMin) && l.walkMin >= 0 && l.walkMin < 120 ? Math.round(l.walkMin) : null,
-    belled: l.belled === true
+    belled: l.belled === true,
+    told: toldInfo(l.told)
+  };
+}
+function toldInfo(t) {
+  const a = t && t.alert;
+  const known = a && ["late", "early", "ontime", "delayed", "gone", "cancelled"].includes(a.type);
+  return {
+    alert: known ? { type: a.type, delay: Number.isFinite(a.delay) ? a.delay : 0, early: a.early === true, recovered: a.recovered === true, delayed: a.delayed === true } : null,
+    leave: t && Number.isFinite(t.leave) ? t.leave : null,
+    off: !!t && t.off === true
   };
 }
 function cleanLeg(l) {
@@ -1113,6 +1123,17 @@ async function runAlerts(env, now = Date.now()) {
     summary.subs++;
     const mine = state[sub.endpoint] ||= { mem: {}, lastLeave: 0, outbox: [] };
     for (const leg of sub.legs) {
+      const trip = import_live.default.tripKey(leg.key), { alert, leave, off } = leg.told || {};
+      const seen = (k, v) => {
+        if (v && !mine.mem[k]) {
+          mine.mem[k] = { ...v, at: now };
+          changed = true;
+          return true;
+        }
+      };
+      seen(trip, alert);
+      if (seen(`${trip}#leave`, leave && { type: "leave" })) mine.lastLeave = Math.max(mine.lastLeave, leave);
+      seen(offKey(leg), off && { type: "alight" });
       if (leg.kind === "train") {
         const late = mine.mem[`${import_live.default.tripKey(leg.key)}#arr`]?.delay || 0;
         if (leg.sched <= now + LOOKAHEAD_MIN * 6e4 && now <= leg.arrive + (late + 5) * 6e4) trainJobs.push({ sub, mine, leg });

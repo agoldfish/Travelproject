@@ -216,3 +216,31 @@ onPhone('waking up without GPS keeps your last position, not an old typed place,
   await p.move(at(11)); await p.go(5e3);
   assert.deepEqual(p.sim.plans.at(-1).from, at(11));
 });
+
+onPhone('a cancelled bus reaches your notifications even with lock-screen alerts on: the Worker cannot know', async (open) => {
+  const a = new Run('A', T + 5 * MIN), b = new Run('B', T + 15 * MIN), first = fromStop(a);
+  const p = await open({ runs: [a, b], plan: plannerWith(first, fromStop(b)) }, { push: true, storage: { 'hometime.watch': ['A'] } });
+  await p.go(30e3);
+  assert.ok(p.watching().includes('A'));
+  first.legs[0].cancelled = true;
+  await p.go(3 * MIN);
+  assert.deepEqual(await p.notes(), ['17:15 Y1 bus is cancelled']);
+});
+
+onPhone('while the Worker refuses the watch list the app says so and notifies you itself; after that it hands over', async (open) => {
+  const a = new Run('A', T - 5 * MIN, { delay: 4 });
+  const world = { runs: [a], plan: plannerWith(fromStop(a)), workerDown: true };
+  const p = await open(world, { push: true });
+  const hint = () => p.text('#alertHint');
+  await p.until(T + 2 * MIN);
+  assert.deepEqual(await p.notes(), ['17:05 Y1 bus is 4 min late']);
+  assert.match(await hint(), /In the app only/);
+  world.workerDown = false;
+  await p.until(T + 3 * MIN);
+  assert.equal(p.sim.subs.at(-1).legs[0].told.alert.type, 'late', 'the Worker is told what you know');
+  assert.match(await hint(), /Also on your lock screen/);
+  a.delay = 8;
+  await p.until(T + 5 * MIN);
+  assert.match((await p.banners())[0], /now [78] min late/);
+  assert.equal((await p.notes()).length, 1, 'the Worker sends this one');
+});

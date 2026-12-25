@@ -1,0 +1,66 @@
+// The app itself, in Chromium with everything around it faked (see helpers/browser.mjs). Skipped without Playwright.
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { openPhone, closeAll, available } from './helpers/browser.mjs';
+import { Run, T, MIN, at, walk, train, journey } from './helpers/runs.mjs';
+after(closeAll);
+
+/** A test with phones in it: they're closed afterwards, and the page must not have thrown. */
+const onPhone = (name, f) => test(name, { skip: !available && 'Playwright is not installed' }, async () => {
+  const phones = [];
+  try { await f(async (...a) => { const p = await openPhone(...a); phones.push(p); await p.open(); return p; }); for (const p of phones) assert.deepEqual(p.sim.errors, []); }
+  finally { for (const p of phones) await p.close(); }
+});
+/** Like the real planner: only journeys whose timetabled start is still ahead. */
+const plannerWith = (...its) => (q) => its.filter((x) => Date.parse(x.startTime) >= q.time - 1000);
+const END = { name: 'END' };
+/** From stop 10, already there. */
+const fromStop = (r, off = 20) => journey(r.leg(10, off), walk(r.t0 + off * MIN, r.t0 + (off + 5) * MIN, END));
+/** The same bus after a walk to the stop. */
+const afterWalk = (r, mins) => journey(walk(r.t0 + (10 - mins) * MIN, r.t0 + 10 * MIN, { name: 'Stop 10' }), ...fromStop(r).legs);
+const WALK_AWAY = [51.4860, -2.58]; // about 450 m from stop 10
+
+onPhone('a late bus stays on screen, and watched, until it has really gone', async (open) => {
+  // Due 17:05, 14 min late, and a short enough ride that the whole journey should have been over.
+  const a = new Run('A', T - 5 * MIN, { delay: 14 }), b = new Run('B', T + 15 * MIN);
+  const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a, 12), fromStop(b)) }, { push: true });
+  for (const m of [6, 12, 18]) {
+    await p.until(T + m * MIN);
+    assert.match(await p.hero(), /At Stop 10 \| .* 1[0-4] min late/, `17:${m}`);
+    assert.ok(p.watching().includes('A'));
+  }
+  assert.equal((await p.text('#journeys')).match(/14 min late/g).length, 1, 'listed once');
+  await p.until(T + 21 * MIN); // it went at 17:19 without you
+  assert.doesNotMatch(await p.hero(), /14 min late/);
+  assert.doesNotMatch(await p.text('#journeys'), /17:05/);
+  assert.ok(!p.watching().includes('A'));
+});
+
+onPhone('a late bus that drops out of the feed near your stop is not kept as if still coming', async (open) => {
+  const a = new Run('A', T - 5 * MIN, { delay: 6 }), b = new Run('B', T + 15 * MIN);
+  const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a), fromStop(b)) });
+  await p.until(T + 10.5 * MIN); // half a minute away
+  assert.match(await p.hero(), /6 min late/);
+  a.hidden = true;
+  await p.until(T + 15.5 * MIN);
+  assert.doesNotMatch(await p.hero(), /min late/);
+  assert.doesNotMatch(await p.text('#journeys'), /17:05/);
+});
+
+onPhone('a late bus you can no longer reach is let go', async (open) => {
+  const a = new Run('A', T - 5 * MIN, { delay: 6 }), b = new Run('B', T + 15 * MIN);
+  const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a), fromStop(b)) }, { pos: [51.47, -2.58] }); // 2 km away
+  await p.until(T + 8 * MIN);
+  assert.doesNotMatch(await p.text('#journeys'), /17:05/);
+});
+
+onPhone('"time to leave" for a late bus comes later, once, even after its planned leaving time', async (open) => {
+  const a = new Run('A', T - 2 * MIN, { delay: 6 }), b = new Run('B', T + 30 * MIN);
+  // Leave 17:02 for the 17:08, really coming 17:14: so leave at 17:07.
+  const p = await open({ runs: [a, b], plan: plannerWith(afterWalk(a, 6), afterWalk(b, 6)) }, { pos: WALK_AWAY });
+  await p.until(T + 6 * MIN);
+  assert.match(await p.hero(), /Leave in \| .* 6 min late/);
+  assert.ok(!(await p.banners()).some((x) => /Time to leave/.test(x)));
+  await p.until(T + 9 * MIN);
+  assert.equal((await p.banners()).filter((x) => /Time to leave for the 17:08/.test(x)).length, 1);
+});

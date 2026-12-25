@@ -250,7 +250,7 @@
         its.push(...(r.value.itineraries || []));
         direct.push(...(r.value.direct || []));
       }
-      state.all = dedupe(its);
+      state.all = dedupe([...its, ...stillComing(its)]);
       state.direct = direct[0] || null;
       state.lastFetch = Date.now();
       status('');
@@ -270,6 +270,22 @@
     }
   }
 
+  /**
+   * The planner goes by the timetable, so it drops a late bus once its planned time has passed. These are the journeys
+   * it left out whose first bus is live, still on its way, and one you can get to in time.
+   */
+  function stillComing(its) {
+    const now = Date.now(), offered = new Set(its.map(itKey));
+    return state.all.filter((it) => {
+      const b = firstBus(it), ls = b && state.live.get(liveKey(b));
+      if (ls?.state !== 'coming' || ls.guess || offered.has(itKey(it))) return false;
+      // An old position can't show that the bus has gone by, so go by when it should have.
+      if (ls.stale && ls.sched + ls.delayMin * 60e3 < now - 60e3) return false;
+      const m = distM(state.from, { lat: b.from.lat, lon: b.from.lon });
+      return m <= 150 || m / 1.2 <= (ls.eta - now) / 1000 + 60;
+    });
+  }
+
   function dedupe(its) {
     const seen = new Map();
     for (const it of its) {
@@ -287,7 +303,7 @@
   function visible() {
     const now = Date.now() - 60_000;
     return state.all
-      .filter((it) => new Date(it.endTime) > now)
+      .filter((it) => +new Date(it.endTime) + Math.max(0, shiftOf(it)) > now)
       .filter((it) => state.filter === 'all' ? true : state.filter === 'train' ? hasRail(it) : !hasRail(it))
       .slice(0, 6);
   }
@@ -949,7 +965,7 @@
         for (const l of it.legs) {
           if (!isBusLeg(l) || seen.has(liveKey(l))) continue;
           const dep = +new Date(l.from.scheduledDeparture || l.startTime);
-          if (dep < now - 10 * 60e3 || dep > now + 90 * 60e3) continue;
+          if ((dep < now - 10 * 60e3 && state.live.get(liveKey(l))?.state !== 'coming') || dep > now + 90 * 60e3) continue;
           seen.add(liveKey(l)); legs.push(l);
         }
       }
@@ -1540,7 +1556,7 @@
           if (!isBusLeg(l) && !train) continue;
           const sched = +new Date(l.from.scheduledDeparture || l.startTime);
           const arrive = +new Date(l.to.scheduledArrival || l.endTime);
-          if (arrive < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
+          if (arrive + Math.max(0, lateMs(l) || 0) < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
           const leave = info && info.l === l ? { leaveAt: info.leaveAt, walkMin: info.walkMin, belled: watched.has(itKey(it)) } : {};
           if (train) {
             legs.push({ kind: 'train', key: liveKey(l), name: `${legName(l)} train`, stop: l.from.name, at: fmtTime(new Date(sched)), sched, arrive, from: HomeLive.stationCode(l.from.stopId), to: HomeLive.stationCode(l.to.stopId), offStop: l.to.name, ...leave });

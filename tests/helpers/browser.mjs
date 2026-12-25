@@ -2,6 +2,7 @@
 // a dependency of this repo: without it `available` is false and the tests that use it are skipped.
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { HOME, T, at, iso } from './runs.mjs';
 
@@ -16,6 +17,9 @@ try { browser = await pw?.chromium.launch(); } catch { /* no browser installed *
 export const available = !!browser;
 export const closeAll = () => browser?.close();
 
+const APP = 'https://app.test/'; // served from this repo, so that storage works as it does on a real site
+const ROOT = new URL('../../', import.meta.url);
+const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/json' };
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -23,11 +27,9 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
  *   { runs: [Run], plan: (query) => itineraries, trains: (now) => /trains answer, plannerDown, busDown, workerDown }
  */
 export async function openPhone(world, { start = T, pos = at(10), push = false, storage = {}, page: file = 'index.html' } = {}) {
-  const ctx = await browser.newContext({ geolocation: { latitude: pos[0], longitude: pos[1], accuracy: 10 }, permissions: ['geolocation'], timezoneId: 'Europe/London', viewport: { width: 390, height: 844 } });
-  const page = await ctx.newPage();
+  const ctx = await browser.newContext({ geolocation: { latitude: pos[0], longitude: pos[1], accuracy: 10 }, permissions: ['geolocation'], timezoneId: 'Europe/London', viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   const sim = { now: start, plans: [], subs: [], errors: [] };
-  page.on('pageerror', (e) => sim.errors.push(e.message));
-  await page.clock.install({ time: new Date(start) });
+  let page;
   await ctx.addInitScript(({ push, storage }) => {
     const first = { 'hometime.alerts': { on: true, min: 2, sound: false }, ...storage };
     for (const [k, v] of Object.entries(first)) if (!localStorage[k]) localStorage[k] = JSON.stringify(v);
@@ -40,8 +42,12 @@ export async function openPhone(world, { start = T, pos = at(10), push = false, 
     window.Notification = { permission: 'granted' };
   }, { push, storage });
   const json = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: JSON.stringify(body) });
-  await page.route(/^https:/, async (r) => {
+  await ctx.route(/^https:/, async (r) => {
     const u = new URL(r.request().url());
+    if (u.href.startsWith(APP)) {
+      const name = u.pathname.slice(1);
+      return r.fulfill({ contentType: TYPES[name.split('.').pop()], body: fs.readFileSync(new URL(name, ROOT)) });
+    }
     if (u.pathname.endsWith('/plan')) {
       const onward = u.searchParams.has('time');
       const q = { from: u.searchParams.get('fromPlace').split(',').map(Number), time: onward ? Date.parse(u.searchParams.get('time')) : sim.now, onward };
@@ -60,8 +66,17 @@ export async function openPhone(world, { start = T, pos = at(10), push = false, 
     return r.abort();
   });
   const phone = {
-    sim, page,
-    async open() { await page.goto(`${new URL(`../../${file}`, import.meta.url)}?home=${HOME.lat},${HOME.lon}&proxy=https://proxy.test`); await pause(150); await phone.go(2000); },
+    sim,
+    /** Open the app, or, the second time, close it and open it again. */
+    async open() {
+      await page?.close();
+      page = await ctx.newPage();
+      page.on('pageerror', (e) => sim.errors.push(e.message));
+      await page.clock.install({ time: new Date(sim.now) });
+      await page.goto(`${APP}${file}?home=${HOME.lat},${HOME.lon}&proxy=https://proxy.test`);
+      await pause(150);
+      await phone.go(2000);
+    },
     /** Let time pass, in 5-second steps so that replies arrive in between. */
     async go(ms) {
       for (let d = 0; d < ms; d += 5000) { const step = Math.min(5000, ms - d); sim.now += step; await page.clock.runFor(step); await pause(25); }

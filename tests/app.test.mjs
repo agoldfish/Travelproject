@@ -94,3 +94,31 @@ onPhone('on the bus, you still hear that the train you change to is cancelled, e
   assert.equal((await p.banners()).filter((x) => /17:24 GWR train is cancelled/.test(x)).length, 1);
   assert.match(await p.hero(), /You're on the Y1 .*Home by –/);
 });
+
+onPhone('reopening the app without the planner leaves the Worker watching your bus; with it, the list is sent again', async (open) => {
+  const a = new Run('A', T + 5 * MIN);
+  const world = { runs: [a], plan: plannerWith(fromStop(a)) };
+  const p = await open(world, { push: true });
+  await p.go(MIN);
+  assert.deepEqual(p.watching(), ['A']);
+  const sent = p.sim.subs.length;
+  world.plannerDown = true;
+  await p.open(); await p.go(MIN);
+  assert.equal(p.sim.subs.length, sent, 'nothing sent');
+  world.plannerDown = false;
+  await p.go(2 * MIN);
+  assert.equal(p.sim.subs.length, sent + 1, 'sent once more, in case the Worker had lost it');
+  assert.deepEqual(p.watching(), ['A']);
+});
+
+onPhone('reopening the app on the bus: still on it, still watched, until you get off', async (open) => {
+  const a = new Run('A', T - 5 * MIN), b = new Run('B', T + 15 * MIN), c = new Run('C', T + 45 * MIN);
+  const p = await open({ runs: [a, b, c], plan: plannerWith(fromStop(a), fromStop(b), fromStop(c)) }, { push: true });
+  await board(p, a);
+  await p.open(); await p.ride(a, 40e3);
+  assert.match(await p.hero(), /You're on the Y1/);
+  assert.ok(p.watching().includes('A'));
+  await p.move(at(20)); await p.until(T + 40 * MIN); await p.open();
+  assert.doesNotMatch(await p.hero(), /You're on/);
+  assert.ok(!p.watching().includes('A'));
+});

@@ -15,6 +15,7 @@
   const ALERTED_KEY = 'hometime.alerted';
   const WATCH_KEY = 'hometime.watch';
   const PUSH_SYNC_KEY = 'hometime.pushSync';
+  const RIDE_KEY = 'hometime.riding';
   const STORE_KEY = 'hometime.from';
   const HOME_KEY = 'hometime.home';
 
@@ -1224,11 +1225,12 @@
    * When the countdown moves on from a journey because its start time has passed, assume you took it,
    * and keep it until 10 minutes after it should arrive. Used for "get off soon".
    */
-  let ridingNow = null;   // { it, until }
+  let ridingNow = readJSON(RIDE_KEY, null);   // { it, until, … }, saved because iOS often restarts the app mid-journey
+  function setRiding(r) { ridingNow = r; writeJSON(RIDE_KEY, r); }
   let lastNext = null;
   function riding() {
     // If it has got later since you boarded, keep it for longer.
-    if (ridingNow && Date.now() > Math.max(ridingNow.until, (outlook(ridingNow.it).end || 0) + 10 * 60e3)) ridingNow = null;
+    if (ridingNow && Date.now() > Math.max(ridingNow.until, (outlook(ridingNow.it).end || 0) + 10 * 60e3)) setRiding(null);
     return ridingNow ? ridingNow.it : null;
   }
   let waitingAt = null;   // { it, l, at } the bus you're standing at the stop for, and when we last saw that
@@ -1257,7 +1259,7 @@
       if (distM(state.from, stop) > 150) {
         const dep = live?.state === 'coming' && !live.stale ? live.eta : +new Date(l.from.scheduledDeparture || l.startTime);
         if (now >= dep - 60e3 && now < +new Date(it.endTime) + 10 * 60e3) {
-          ridingNow = { it, until: (outlook(it).end || +new Date(it.endTime)) + 10 * 60e3, seen: true };
+          setRiding({ it, until: (outlook(it).end || +new Date(it.endTime)) + 10 * 60e3, seen: true });
           syncPush();
         }
         waitingAt = null; // either way, you're not waiting there any more
@@ -1275,13 +1277,13 @@
     if (ridingNow && !ridingNow.seen) {
       if (!withBus()) ridingNow.near = 0;
       else if (!ridingNow.near) ridingNow.near = now;
-      else if (now - ridingNow.near >= 40e3) { ridingNow.seen = true; waitingAt = null; }
+      else if (now - ridingNow.near >= 40e3) { setRiding({ ...ridingNow, seen: true }); waitingAt = null; }
     }
     // Fallback when we never saw you at the stop: the countdown moved past a journey, so assume you took it.
     const next = list.length ? nextJourney(list) : null;
     const already = ridingNow && itKey(ridingNow.it) === (lastNext && itKey(lastNext));
     if (!waitingAt && !ridingNow && lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
-      ridingNow = { it: lastNext, until: (outlook(lastNext).end || +new Date(lastNext.endTime)) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null };
+      setRiding({ it: lastNext, until: (outlook(lastNext).end || +new Date(lastNext.endTime)) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null });
       syncPush();
     }
     lastNext = next && minsUntil(new Date(next.startTime)) > -0.5 ? next : lastNext;
@@ -1494,7 +1496,7 @@
   }
 
   /* ---------------- lock-screen alerts (Web Push via your worker) ---------------- */
-  const push = { active: false, sub: null, error: '' };
+  const push = { active: false, sub: null, error: '', resend: false }; // resend: send the watch list even if it hasn't changed
   /** The Worker sends lock-screen notifications for this leg, so the app mustn't as well. */
   const serverSends = (l) => push.active && (isBusLeg(l) || (railReady && isTrain(l)));
   let lastSync = readJSON(PUSH_SYNC_KEY, '');
@@ -1550,7 +1552,10 @@
   /** Tell the worker which buses to watch. Only sends when the list changes (storage writes are limited). */
   let syncing = false;
   async function syncPush(force = false) {
+    if (force) push.resend = true;
     if (!push.active || syncing || !HOME) return;
+    // Nothing planned yet: leave the Worker watching what it has, rather than wiping its list until a plan arrives.
+    if (!state.lastFetch && lastSync && !atHome()) return;
     syncing = true;
     try {
       const now = Date.now();
@@ -1577,8 +1582,9 @@
         }
       }
       const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}`).sort()]);
-      if (!force && sig === lastSync) return;
+      if (!push.resend && sig === lastSync) return;
       await postJSON(`${proxyBase()}/push/subscribe`, { subscription: push.sub, legs: legs.slice(0, 6), min: alertPrefs.min });
+      push.resend = false;
       lastSync = sig; writeJSON(PUSH_SYNC_KEY, sig);
     } catch { /* try again on the next refresh */ } finally { syncing = false; }
   }

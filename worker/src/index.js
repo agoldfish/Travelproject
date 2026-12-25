@@ -237,7 +237,7 @@ function cleanLeg(l) {
   if (!Number.isFinite(p.startSched) || !Number.isFinite(p.boardSched)) return null;
   return {
     key: l.key, line: l.line, name: l.name, stop: l.stop, at: l.at, ...walkInfo(l),
-    offStop: str(l.offStop, 120) ? l.offStop : null,
+    offStop: str(l.offStop, 120) ? l.offStop : null, withYou: l.withYou === true, // you're at its stop or on it
     directionId: /^[01]$/.test(String(l.directionId ?? '')) ? String(l.directionId) : null, headsign: str(l.headsign, 120) ? l.headsign : null,
     profile: {
       pts: p.pts, startSched: p.startSched, boardSched: p.boardSched, originId: str(p.originId, 120) ? p.originId : null, destId: str(p.destId, 120) ? p.destId : null,
@@ -410,7 +410,7 @@ export async function runAlerts(env, now = Date.now()) {
 
       if (!st) continue;
       let cur = null;
-      if (st.state === 'gone') cur = now < j.leg.profile.boardSched - 60e3 ? { state: 'gone' } : null;
+      if (st.state === 'gone') cur = !j.leg.withYou && now < j.leg.profile.boardSched - 60e3 ? { state: 'gone' } : null;
       else if (st.state === 'coming') cur = { state: 'live', delay: st.delayMin, eta: st.eta };
       if (!cur) continue;
       const prev = j.mine.mem[HomeLive.tripKey(j.leg.key)] || null;

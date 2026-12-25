@@ -154,3 +154,54 @@ onPhone('a train "Delayed" with no time: one alert, and no made-up "home by"', a
   await p.go(MIN);
   assert.match(await p.hero(), /Home by 17:26$/);
 });
+
+onPhone('getting on a bus that came early counts as being on it, not as having missed it', async (open) => {
+  const a = new Run('A', T - 2 * MIN, { delay: -4 }), b = new Run('B', T + 15 * MIN); // the 17:08, there at 17:04
+  const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a), fromStop(b)) }, { push: true });
+  await p.until(T + 3 * MIN);
+  assert.equal(p.sim.subs.at(-1).legs[0].withYou, true, 'the Worker knows you are at the stop');
+  await p.until(T + 4 * MIN);
+  await p.ride(a, 90e3);
+  assert.match(await p.hero(), /You're on the Y1 \| \d+stops/);
+  assert.ok(!(await p.banners()).some((x) => /already left/.test(x)));
+  assert.equal(p.sim.subs.at(-1).legs.find((l) => l.key.startsWith('A')).withYou, true);
+});
+
+onPhone('a bus that left early before you set off for it: you are told', async (open) => {
+  const a = new Run('A', T - 2 * MIN, { delay: -4 }), b = new Run('B', T + 30 * MIN);
+  const p = await open({ runs: [a, b], plan: plannerWith(afterWalk(a, 3), afterWalk(b, 3)) }, { pos: WALK_AWAY, storage: { 'hometime.watch': ['A'] } });
+  await p.until(T + 5 * MIN);
+  assert.equal((await p.banners()).filter((x) => /17:08 Y1 bus has already left/.test(x)).length, 1);
+});
+
+onPhone('with no live signal: moving off at bus speed means you are on it, walking off or a poor GPS fix does not', async (open) => {
+  const start = async () => {
+    const a = new Run('A', T - 5 * MIN, { hidden: true }), b = new Run('B', T + 15 * MIN);
+    const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a), fromStop(b)) });
+    await p.until(T + 5 * MIN);
+    return [p, a];
+  };
+  const [p, a] = await start();
+  a.delay = 0.1;
+  await p.ride(a, 60e3);
+  assert.match(await p.hero(), /You're on the Y1/);
+
+  const [q] = await start();
+  for (let i = 1; i <= 24; i++) { await q.move([at(10)[0], -2.58 + i * 0.00019]); await q.go(10e3); assert.doesNotMatch(await q.hero(), /You're on/); } // 1.3 m/s
+
+  const [r] = await start();
+  await r.move([at(10)[0] + 0.006, -2.57], 800); await r.go(5e3);
+  assert.doesNotMatch(await r.hero(), /You're on/);
+  await r.move(at(10)); await r.go(5e3);
+  assert.doesNotMatch(await r.hero(), /You're on/);
+});
+
+onPhone('getting on a very late bus, after the whole journey should have been over', async (open) => {
+  const a = new Run('A', T - 20 * MIN, { delay: 25 }), b = new Run('B', T + 35 * MIN); // due 16:50, there at 17:15
+  const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a, 14), fromStop(b)) }, { start: T - 11 * MIN, push: true });
+  await p.until(T + 15 * MIN);
+  assert.match(await p.hero(), /At Stop 10 .* 25 min late/);
+  await p.ride(a, 60e3);
+  assert.match(await p.hero(), /You're on the Y1/);
+  assert.ok(p.watching().includes('A'));
+});

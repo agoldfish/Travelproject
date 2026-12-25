@@ -1020,6 +1020,8 @@ function cleanLeg(l) {
     at: l.at,
     ...walkInfo(l),
     offStop: str(l.offStop, 120) ? l.offStop : null,
+    withYou: l.withYou === true,
+    // you're at its stop or on it
     directionId: /^[01]$/.test(String(l.directionId ?? "")) ? String(l.directionId) : null,
     headsign: str(l.headsign, 120) ? l.headsign : null,
     profile: {
@@ -1184,7 +1186,7 @@ async function runAlerts(env, now = Date.now()) {
       }
       if (!st) continue;
       let cur = null;
-      if (st.state === "gone") cur = now < j.leg.profile.boardSched - 6e4 ? { state: "gone" } : null;
+      if (st.state === "gone") cur = !j.leg.withYou && now < j.leg.profile.boardSched - 6e4 ? { state: "gone" } : null;
       else if (st.state === "coming") cur = { state: "live", delay: st.delayMin, eta: st.eta };
       if (!cur) continue;
       const prev = j.mine.mem[import_live.default.tripKey(j.leg.key)] || null;

@@ -115,7 +115,7 @@
     return new Promise((resolve, reject) => {
       if (!('geolocation' in navigator)) return reject(new Error('No GPS on this device'));
       navigator.geolocation.getCurrentPosition(
-        (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, name: 'your location', source: 'gps' }),
+        (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy, name: 'your location', source: 'gps' }),
         (e) => reject(new Error(e.code === 1 ? 'Location permission denied' : 'Could not get your location')),
         { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
       );
@@ -644,7 +644,7 @@
     const it = riding();
     if (!it || !ridingNow.seen || !state.from || state.from.source === 'manual') return null;
     const now = Date.now();
-    const l = it.legs.find((x) => isTransit(x.mode) && now >= +new Date(x.from.scheduledDeparture || x.startTime) - 60e3
+    const l = it.legs.find((x) => isTransit(x.mode) && (now >= +new Date(x.from.scheduledDeparture || x.startTime) - 60e3 || leftEarly(it, x))
       && now < +new Date(x.to.scheduledArrival || x.endTime) + Math.max(0, lateMs(x) || 0) + 2 * 60e3);
     if (!l) return null;
     if (distM(state.from, { lat: l.from.lat, lon: l.from.lon }) < 150) return null; // still at the stop
@@ -988,7 +988,7 @@
         }
       }
       // The bus you're on is followed to where you get off.
-      const rides = (riding()?.legs || []).filter((l) => isBusLeg(l) && +new Date(l.from.scheduledDeparture || l.startTime) < now + 2 * 60e3
+      const rides = (riding()?.legs || []).filter((l) => isBusLeg(l) && (+new Date(l.from.scheduledDeparture || l.startTime) < now + 2 * 60e3 || leftEarly(riding(), l))
         && now < +new Date(l.to.scheduledArrival || l.endTime) + Math.max(0, lateMs(l) || 0) + 5 * 60e3);
       const jobs = (await Promise.allSettled([...legs.map((l) => ({ l })), ...rides.map((l) => ({ l, ride: true }))].map(async ({ l, ride }) => {
         const profile = await getProfile(l);
@@ -1249,6 +1249,15 @@
   let waitingAt = null;   // { it, l, at } the bus you're standing at the stop for, and when we last saw that
   /** A live position recent enough to compare with where you are now. */
   const freshRide = (rl) => rl?.state === 'coming' && !rl.stale && Date.now() - rl.at < 60e3;
+  /** The bus you set off on (not one you change to) has gone from your stop, perhaps before its time. */
+  const leftEarly = (it, l) => firstBus(it) === l && state.live.get(liveKey(l))?.state === 'gone';
+  const BOARDING_MS = 3 * 60e3; // after you were last seen at the stop, how long to allow for working out if you got on
+  /** You're at the stop for this bus or have only just left it, or it's the one you set off on: no news that it has gone. */
+  function withYou(l) {
+    const r = riding() && ridingNow.seen && ridingNow.it.legs.find((x) => isTransit(x.mode));
+    const w = waitingAt && Date.now() - waitingAt.at < BOARDING_MS && waitingAt.l;
+    return [r, w].some((x) => x && alertKey(x) === alertKey(l));
+  }
   /** With the bus: it has left your boarding stop, so have you, and its fresh live position is close to yours. */
   function withBus() {
     const it = riding();
@@ -1265,17 +1274,25 @@
     // (Being past your leave time only suggests you're on it, so keep looking until you've been seen at a stop.)
     riding();
     // Checked first: at the next stop along, the same bus shows up as one you could catch there.
-    if (waitingAt && state.from && !ridingNow?.seen) {
-      const { it, l } = waitingAt;
+    // A rough position (over 100 m out) can't show that you've moved.
+    if (waitingAt && state.from && !(state.from.accuracy > 100) && !ridingNow?.seen) {
+      const { it, l, at } = waitingAt;
       const stop = { lat: l.from.lat, lon: l.from.lon };
       const live = state.live.get(liveKey(l));
-      if (distM(state.from, stop) > 150) {
-        const dep = live?.state === 'coming' && !live.stale ? live.eta : +new Date(l.from.scheduledDeparture || l.startTime);
-        if (now >= dep - 60e3 && now < +new Date(it.endTime) + 10 * 60e3) {
-          setRiding({ it, until: (outlook(it).end || +new Date(it.endTime)) + 10 * 60e3, seen: true });
+      const away = distM(state.from, stop);
+      if (away > 150) {
+        const coming = live?.state === 'coming' && !live.stale, gone = live?.state === 'gone';
+        const due = now >= (coming ? live.eta : +new Date(l.from.scheduledDeparture || l.startTime)) - 60e3;
+        // With no live bus to go by, or one that went early, you must be moving faster than on foot (2.5 m/s).
+        const fast = (away - AT_STOP_M) / ((now - at) / 1000) > 2.5;
+        const on = (due && (coming || gone)) || ((due || gone) && fast);
+        const until = (outlook(it).end || +new Date(it.endTime)) + 10 * 60e3; // allows for a late bus
+        if (on && now < until) {
+          setRiding({ it, until, seen: true });
           syncPush();
         }
-        waitingAt = null; // either way, you're not waiting there any more
+        // Not on it, so not waiting there any more. (If it could be a slow start, keep looking for a bit.)
+        if (on || !(due || gone) || now - at > BOARDING_MS) waitingAt = null;
       }
     }
     const here = ridingNow?.seen ? [] : departuresHere(list);
@@ -1320,7 +1337,7 @@
           if (was) fireAlert('platform', l, { delay: 0, platform: tr.platform, was }, it, list);
         }
         const cur = legNow(l);
-        if (!cur) return;
+        if (!cur || (cur.state === 'gone' && withYou(l))) return;
         const key = alertKey(l);
         const { alert, memory } = HomeLive.decideAlert(alerted[key] || null, cur, alertPrefs.min);
         if (memory) alerted[key] = { ...memory, at: now };
@@ -1591,11 +1608,11 @@
             const profile = await getProfile(l);
             const boardIdx = HomeLive.boardingIndex(profile, l);
             const alightIdx = HomeLive.alightingIndex(profile, l, boardIdx);
-            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, directionId: l.directionId, headsign: l.headsign, ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
+            legs.push({ key: liveKey(l), line: l.routeShortName, name: `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`, stop: l.from.name, at: fmtTime(new Date(sched)), offStop: l.to.name, directionId: l.directionId, headsign: l.headsign, withYou: withYou(l), ...leave, profile: HomeLive.compactProfile(profile, boardIdx, alightIdx) });
           } catch { /* skip this leg */ }
         }
       }
-      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}`).sort()]);
+      const sig = JSON.stringify([push.sub.endpoint, alertPrefs.min, legs.map((l) => `${l.key}@${l.leaveAt || ''}${l.withYou ? '+' : ''}`).sort()]);
       if (!push.resend && sig === lastSync) return;
       await postJSON(`${proxyBase()}/push/subscribe`, { subscription: push.sub, legs: legs.slice(0, 6), min: alertPrefs.min });
       push.resend = false;

@@ -89,3 +89,11 @@ test('a train that is "Delayed" with no time: said once, then "get off soon" onl
   const told = (n) => { const m = (n - T) / MIN; return service(m < 5 || m > 8 ? 'Delayed' : '17:32', m < 5 || m > 8 ? 'Delayed' : '17:44'); };
   assert.deepEqual(await evening({ legs: [{ ...trainLeg, leaveAt: null }], from: 0, to: 15, board: told }), ['+0 17:20 GWR train is delayed', '+5 17:20 GWR train is 12 min late']);
 });
+
+test('a bus that leaves early: you are told, unless you are at the stop or on it', async () => {
+  const r = new Run('A', T, { delay: -4 });
+  const run = (more) => evening({ legs: [busLeg(r, more)], from: 0, to: 25, bus: (n) => r.vehicle(n) });
+  assert.equal(only(await run(), /already left Stop 10/).length, 1);
+  const aboard = await run({ withYou: true });
+  assert.deepEqual([only(aboard, /already left/).length, only(aboard, /Get off soon/).length], [0, 1]);
+});

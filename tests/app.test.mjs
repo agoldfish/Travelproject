@@ -122,3 +122,23 @@ onPhone('reopening the app on the bus: still on it, still watched, until you get
   assert.doesNotMatch(await p.hero(), /You're on/);
   assert.ok(!p.watching().includes('A'));
 });
+
+onPhone('nothing left but a cancelled bus: no countdown to it, and the Worker is not told to remind you', async (open) => {
+  const a = new Run('A', T + 5 * MIN, { hidden: true });
+  const j = afterWalk(a, 6);
+  j.legs[1].cancelled = true;
+  const p = await open({ runs: [a], plan: plannerWith(j) }, { pos: WALK_AWAY, push: true });
+  await p.go(MIN);
+  assert.match(await p.hero(), /^Cancelled \| – \| the 17:15 Y1 bus from Stop 10 \| Home by –$/);
+  assert.doesNotMatch(await p.text('#journeys'), /Leave in/);
+  assert.deepEqual(p.watching(), []);
+  await p.until(T + 12 * MIN);
+  assert.ok(!(await p.banners()).some((x) => /Time to leave/.test(x)));
+});
+
+onPhone('a cancelled fast train does not hide a slower one you could still catch', async (open) => {
+  const slow = journey(train('slow', T + 10 * MIN, T + 40 * MIN), walk(T + 40 * MIN, T + 44 * MIN, END));
+  const fast = journey(train('fast', T + 15 * MIN, T + 27 * MIN, { cancelled: true }), walk(T + 27 * MIN, T + 31 * MIN, END));
+  const p = await open({ runs: [], plan: plannerWith(slow, fast) }, { pos: at(20) });
+  assert.match(await p.hero(), /At Bristol Temple Meads .*Home by 17:44/);
+});

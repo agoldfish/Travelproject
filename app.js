@@ -294,8 +294,8 @@
       if (!seen.has(key)) seen.set(key, it);
     }
     const list = [...seen.values()];
-    // drop journeys that leave earlier AND arrive later than another (strictly worse)
-    const keep = list.filter((a) => !list.some((b) => b !== a && new Date(b.startTime) >= new Date(a.startTime) && new Date(b.endTime) < new Date(a.endTime) && sameKind(a, b)));
+    // drop journeys that leave earlier AND arrive later than another (strictly worse), unless that one is cancelled
+    const keep = list.filter((a) => !list.some((b) => b !== a && !b.legs.some(isOff) && new Date(b.startTime) >= new Date(a.startTime) && new Date(b.endTime) < new Date(a.endTime) && sameKind(a, b)));
     return keep.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
   }
   const hasRail = (it) => it.legs.some((l) => isRail(l.mode));
@@ -566,7 +566,7 @@
       const it = shown[i];
       if (!it) return;
       const s = +el.dataset.start + liveShift(el.dataset.bus), out = outlook(it), e = out.end;
-      el.querySelector('.js-leave').textContent = state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : rideKey && i === 0 ? (e ? toGoText(e) : 'On the way') : leaveText(new Date(s));
+      el.querySelector('.js-leave').textContent = cancelledFirst(it) && !(rideKey && i === 0) ? 'Cancelled' : state.live.get(el.dataset.bus)?.state === 'gone' && Date.now() < s ? 'Bus has gone' : rideKey && i === 0 ? (e ? toGoText(e) : 'On the way') : leaveText(new Date(s));
       const homeBy = el.querySelector('.js-home');
       if (homeBy) homeBy.textContent = homeByText(out);
       const missed = el.querySelector('.js-missed');
@@ -589,6 +589,13 @@
     }
     if (showAtStop(list)) return;
     const next = nextJourney(list);
+    const ride = riding();
+    if (busGone(next) && !(ride && itKey(ride) === itKey(next))) { // nothing left that you can take
+      const l = next.legs.find((x) => isTransit(x.mode));
+      setHero(cancelledFirst(next) ? 'Cancelled' : 'Already gone', '–', `the ${legLabel(l)} from ${l.from.name}`);
+      $('homeBy').textContent = 'Home by –';
+      return;
+    }
     const sh = shiftOf(next);
     const start = new Date(+new Date(next.startTime) + sh);
     const m = minsUntil(start);
@@ -801,12 +808,14 @@
   const shiftOf = (it) => { const b = firstBus(it); return b ? liveShift(liveKey(b)) : 0; };
   /** You can't take this one: its first bus has gone, or its first bus or train is cancelled. */
   const busGone = (it) => {
-    const b = firstBus(it), first = it.legs.find((l) => isTransit(l.mode));
-    return (b && state.live.get(liveKey(b))?.state === 'gone') || !!first?.cancelled || !!(first && trainNow(first)?.cancelled);
+    const b = firstBus(it);
+    return (b && state.live.get(liveKey(b))?.state === 'gone') || cancelledFirst(it);
   };
+  const isOff = (l) => !!(l.cancelled || trainNow(l)?.cancelled);
+  const cancelledFirst = (it) => { const l = it.legs.find((x) => isTransit(x.mode)); return !!l && isOff(l); };
   /** The journey the countdown is for: the first one you can still make. */
   function nextJourney(list = visible()) {
-    return list.find((it) => !busGone(it) && minsUntil(new Date(+new Date(it.startTime) + shiftOf(it))) > -0.5) || list[0];
+    return list.find((it) => !busGone(it) && minsUntil(new Date(+new Date(it.startTime) + shiftOf(it))) > -0.5) || list.find((it) => !busGone(it)) || list[0];
   }
 
   /* ---------------- sky ---------------- */
@@ -1565,10 +1574,11 @@
         for (const l of it.legs) {
           const train = railReady && isTrain(l);
           if (!isBusLeg(l) && !train) continue;
+          if (l.cancelled && !train) continue; // the Worker can't tell that a bus is cancelled, and would remind you about it
           const sched = +new Date(l.from.scheduledDeparture || l.startTime);
           const arrive = +new Date(l.to.scheduledArrival || l.endTime);
           if (arrive + Math.max(0, lateMs(l) || 0) < now - 5 * 60e3 || sched > now + 3 * 3600e3) continue; // keep it until you've got off
-          const leave = info && info.l === l ? { leaveAt: info.leaveAt, walkMin: info.walkMin, belled: watched.has(itKey(it)) } : {};
+          const leave = info && info.l === l && !isOff(l) ? { leaveAt: info.leaveAt, walkMin: info.walkMin, belled: watched.has(itKey(it)) } : {};
           if (train) {
             legs.push({ kind: 'train', key: liveKey(l), name: `${legName(l)} train`, stop: l.from.name, at: fmtTime(new Date(sched)), sched, arrive, from: HomeLive.stationCode(l.from.stopId), to: HomeLive.stationCode(l.to.stopId), offStop: l.to.name, ...leave });
             continue;

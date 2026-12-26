@@ -65,31 +65,31 @@
         <section class="opt-row from-bar">
           <span class="from-label">From</span>
           <span id="fromName" class="from-name">your location</span>
-          <button id="changeFrom" class="link-btn">change</button>
+          <button id="changeFrom" class="link-btn" aria-label="Change where you're starting from">Change</button>
         </section>
         <section class="opt-row from-bar">
           <span class="from-label">To</span>
           <span id="homeName" class="from-name">not set</span>
-          <button id="changeHome" class="link-btn">set home</button>
+          <button id="changeHome" class="link-btn" aria-label="Set home">Set home</button>
         </section>
         <form id="fromForm" class="from-form" hidden>
-          <input id="fromInput" type="search" placeholder="Type a place, stop or postcode" autocomplete="off">
-          <button type="submit" class="pill">Go</button>
-          <button type="button" id="useGps" class="pill ghost">Use GPS</button>
+          <input id="fromInput" type="search" aria-label="Search for a place" placeholder="Type a place, stop or postcode" autocomplete="off">
+          <button type="submit" class="pill">Search</button>
+          <button type="button" id="useGps" class="pill ghost">Use my location</button>
           <ul id="suggestions" class="suggestions"></ul>
         </form>
 
         <div class="opt-row">
           <span class="from-label">Show</span>
-          <nav class="tabs" role="tablist">
-            <button class="tab active" data-filter="all" role="tab">Best</button>
-            <button class="tab" data-filter="bus" role="tab">Bus</button>
-            <button class="tab" data-filter="train" role="tab">Train</button>
-          </nav>
+          <div class="tabs" role="group" aria-label="Which journeys to show">
+            <button class="tab active" data-filter="all" aria-pressed="true">Best</button>
+            <button class="tab" data-filter="bus" aria-pressed="false">Bus</button>
+            <button class="tab" data-filter="train" aria-pressed="false">Train</button>
+          </div>
         </div>
 
         <section class="opt-row alert-bar">
-          <button id="alertToggle" class="alert-toggle" aria-pressed="false">Alerts off</button>
+          <button id="alertToggle" class="alert-toggle">Turn on alerts</button>
           <label class="alert-min">delays of
             <select id="alertMin">
               <option value="1">1+ min</option>

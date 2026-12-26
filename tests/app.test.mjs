@@ -350,13 +350,13 @@ onPhone('learnt odds: asked for once a day per route, used, and kept for when th
   const p = await open(world, { pos: WALK_AWAY });
   await p.go(2 * MIN);
   assert.equal(await p.text('#heroWhy'), '');
-  assert.equal(await p.js(() => document.getElementById('oddsNote').textContent), 'Odds learned from 412 buses');
+  assert.equal(await p.js(() => document.getElementById('oddsNote').textContent), 'Chances are based on 412 recorded buses');
   world.spread = null;
   await p.open(); await p.go(MIN);
   assert.deepEqual(p.sim.spreads, ['Y1']);
-  assert.equal(await p.js(() => document.getElementById('oddsNote').textContent), 'Odds learned from 412 buses');
+  assert.equal(await p.js(() => document.getElementById('oddsNote').textContent), 'Chances are based on 412 recorded buses');
   const n = await open({ ...world }, { pos: WALK_AWAY });
-  assert.equal(await n.js(() => document.getElementById('oddsNote').textContent), 'Odds are estimates until your Pi has recorded enough buses');
+  assert.equal(await n.js(() => document.getElementById('oddsNote').textContent), 'Chances are rough estimates for now. They improve as more buses are recorded.');
 });
 
 /** Six minutes for a 5:04 walk, as the planner rounds it, then stop 10 to 20 and home at `home`. */
@@ -403,4 +403,32 @@ onPhone('once you are on your way, news of the buses behind is not sent to the W
   for (let m = 1; m <= 20; m++) { runs.forEach((r, k) => { r.delay = 2 + ((m * 7 + k * 3) % 3 - 1) / 2; }); await p.until(T + m * MIN); }
   assert.ok(p.watching().includes('R1'), 'the one you took is still watched');
   assert.ok(p.sim.subs.length <= 8, `${p.sim.subs.length} sent`);
+});
+
+onPhone('every control takes a finger, and says what it is', async (open) => {
+  const a = new Run('A', T - 5 * MIN), b = new Run('B', T + 15 * MIN);
+  for (const page of ['index.html', 'compact/index.html']) {
+    const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a), fromStop(b)) }, { page });
+    await p.js(() => { document.getElementById('setPanel')?.removeAttribute('hidden'); document.getElementById('options')?.setAttribute('open', ''); document.getElementById('fromForm').hidden = false; });
+    const small = await p.js(() => [...document.querySelectorAll('button, select')].filter((b) => b.offsetWidth).flatMap((b) => {
+      b.scrollIntoView({ block: 'center' });
+      const r = b.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      const hit = (dx, dy) => { const e = document.elementFromPoint(x + dx, y + dy); return e && (b.contains(e) || (b.classList.contains('pick') && e.closest('.card') === b.closest('.card'))); };
+      const bad = [];
+      if (![[0, -21], [0, 21], [-21, 0], [21, 0]].every(([dx, dy]) => hit(dx, dy))) bad.push(`${b.id || b.className}: too small`);
+      if (b.tagName === 'BUTTON' && !(b.getAttribute('aria-label') || b.textContent.trim())) bad.push(`${b.id || b.className}: no name`);
+      return bad;
+    }));
+    assert.deepEqual(small, [], page);
+  }
+});
+
+onPhone('the sky follows the real sun', async (open) => {
+  const a = new Run('A', T - 5 * MIN);
+  const day = Date.UTC(2026, 11, 26);
+  // Sunrise near Bristol that day is about 08:15 and sunset about 16:08.
+  for (const [h, m, want] of [[5, 0, 'night'], [8, 30, 'dawn'], [12, 0, 'day'], [15, 50, 'dusk'], [16, 30, 'dusk set'], [18, 0, 'night']]) {
+    const p = await open({ runs: [a], plan: () => [] }, { start: day + (h * 60 + m) * MIN });
+    assert.equal(await p.js(() => document.getElementById('sky').className), `sky ${want}`, `${h}:${m}`);
+  }
 });

@@ -63,7 +63,7 @@
   function saveHome(h) {
     HOME = h;
     try { localStorage.setItem(HOME_KEY, JSON.stringify(h)); } catch { /* ignore */ }
-    $('homeName').textContent = h.name; $('changeHome').textContent = 'change';
+    $('homeName').textContent = h.name; setHomeBtn();
     state.all = []; state.lastFetch = 0;
     if (state.from) refresh(true); else startFromGps();
   }
@@ -90,13 +90,15 @@
     const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * toR) * Math.cos(b.lat * toR) * Math.sin(dLon / 2) ** 2;
     return 2 * R * Math.asin(Math.sqrt(x));
   };
-  const textOn = (hex) => {
-    const n = parseInt(hex, 16);
-    const l = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
-    return l > 0.62 ? '#23233f' : '#fff';
-  };
+  const light = (hex) => [16, 8, 0].reduce((sum, sh, i) => {
+    const v = ((parseInt(hex, 16) >> sh) & 255) / 255;
+    return sum + [0.2126, 0.7152, 0.0722][i] * (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  /** How far apart two colours are, 1 to 21. Small text needs 4.5 to be readable. */
+  const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  const textOn = (hex) => (contrast(hex, 'ffffff') >= 4.5 || contrast(hex, 'ffffff') > contrast(hex, '23233f') ? '#fff' : '#23233f');
   const legColor = (leg) => (leg.routeColor && /^[0-9a-f]{6}$/i.test(leg.routeColor) ? `#${leg.routeColor}` : modeInfo(leg.mode).c);
-  const legText = (leg) => (leg.routeColor && /^[0-9a-f]{6}$/i.test(leg.routeColor) ? (leg.routeTextColor ? `#${leg.routeTextColor}` : textOn(leg.routeColor)) : '#fff');
+  const legText = (leg) => (leg.routeColor && /^[0-9a-f]{6}$/i.test(leg.routeColor) ? (/^[0-9a-f]{6}$/i.test(leg.routeTextColor) && contrast(leg.routeTextColor, leg.routeColor) >= 4.5 ? `#${leg.routeTextColor}` : textOn(leg.routeColor)) : '#fff');
   const legName = (leg) => {
     if (isRail(leg.mode)) return leg.routeShortName && leg.routeShortName.length <= 4 ? leg.routeShortName : (leg.agencyName || 'Train');
     return leg.routeShortName || leg.displayName || modeInfo(leg.mode).label;
@@ -183,13 +185,17 @@
     openSettings(true);
     $('fromForm').hidden = false;
     $('fromInput').placeholder = mode === 'home' ? 'Home address or postcode' : 'Type a place, stop or postcode';
-    $('useGps').textContent = mode === 'home' ? "I'm at home now" : 'Use GPS';
+    $('useGps').textContent = mode === 'home' ? "I'm at home now" : 'Use my location';
     $('fromInput').focus();
+  }
+  function setHomeBtn() {
+    $('changeHome').textContent = 'Change';
+    $('changeHome').setAttribute('aria-label', 'Change home');
   }
   function openSettings(open) {
     if (!$('setPanel')) return;
     $('setPanel').hidden = !open;
-    $('setBtn').textContent = open ? 'Done' : 'Change';
+    $('setBtn').textContent = open ? 'Done' : 'Options';
     $('setBtn').setAttribute('aria-expanded', String(open));
   }
   let suggestTimer, suggestCtl;
@@ -205,7 +211,7 @@
         $('suggestions').innerHTML = gb.map((x, i) => {
           const area = (x.areas || []).filter((a) => a.adminLevel >= 6 && a.adminLevel <= 10).map((a) => a.name).slice(0, 2).join(', ');
           const kind = x.type === 'STOP' ? ((x.modes || []).some(isRail) ? 'Station' : 'Stop') : '';
-          return `<li data-i="${i}">${esc(x.name)}<small>${[kind, area].filter(Boolean).map(esc).join(' · ')}</small></li>`;
+          return `<li data-i="${i}"><button type="button">${esc(x.name)}<small>${[kind, area].filter(Boolean).map(esc).join(' · ')}</small></button></li>`;
         }).join('');
         $('suggestions').querySelectorAll('li').forEach((li) => li.addEventListener('click', () => {
           const x = gb[+li.dataset.i];
@@ -402,7 +408,12 @@
       : list.map(cardHTML).join('');
     ol.querySelectorAll('.card').forEach((el, i) => {
       el.style.animationDelay = `${i * 60}ms`;
-      el.addEventListener('click', () => { if (TIMELINE) { if (state.selected !== i) { state.pick = itKey(list[i]); render(); } return; } state.selected = i; markSelected(); drawMap(list[i]); });
+      el.addEventListener('click', () => {
+        if (!TIMELINE) { state.selected = i; markSelected(); drawMap(list[i]); return; }
+        if (state.selected === i) return;
+        state.pick = itKey(list[i]); render();
+        document.querySelector('.card.selected .js-leave')?.focus({ preventScroll: true }); // VoiceOver carries on from the card you opened
+      });
       el.querySelector('.bell')?.addEventListener('click', (e) => { e.stopPropagation(); toggleWatch(list[i]); });
     });
     markSelected();
@@ -418,7 +429,7 @@
   }
 
   function markSelected() {
-    document.querySelectorAll('.card').forEach((el, i) => el.classList.toggle('selected', i === state.selected));
+    document.querySelectorAll('.card').forEach((el, i) => { el.classList.toggle('selected', i === state.selected); el.querySelector('.pick')?.setAttribute('aria-expanded', String(i === state.selected)); });
   }
 
   function cardHTML(it) {
@@ -459,8 +470,8 @@
     const fb = firstBus(it);
     return `<li class="card" data-key="${esc(itKey(it))}" data-bus="${fb ? esc(liveKey(fb)) : ''}">
       <div class="card-top">
-        <div class="leave"><span class="js-leave">${leaveText(start)}</span><small><span class="js-start">${fmtTime(start)}</span> · <span class="js-dur">${fmtDur(total)}</span> · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
-        <div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" title="${cancelled ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(end)}</span></span></div>
+        <div class="leave"><button class="pick js-leave">${leaveText(start)}</button><small><span class="js-start">${fmtTime(start)}</span> · <span class="js-dur">${fmtDur(total)}</span> · ${it.transfers ? `${it.transfers} change${it.transfers === 1 ? '' : 's'}` : 'direct'}</small></div>
+        <div class="arrive"><small>Home by</small><span class="t"><span class="chip js-chip" role="img" title="${cancelled ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(end)}</span></span></div>
         <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about this journey"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg></button>
       </div>
       <div class="ribbon">${ribbon}<div class="progress-dot" hidden></div></div>
@@ -473,14 +484,14 @@
   const cardAttrs = (it) => { const fb = firstBus(it); return `data-bus="${fb ? esc(liveKey(fb)) : ''}"`; };
   const homeByHTML = (it) => {
     const live = it.legs.some((l) => l.realTime);
-    return `<div class="arrive"><small class="js-by">Home by</small><span class="t"><span class="chip js-chip" title="${it.legs.some((l) => l.cancelled) ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(new Date(it.endTime))}</span></span><small class="js-or" hidden></small></div>`;
+    return `<div class="arrive"><small class="js-by">Home by</small><span class="t"><span class="chip js-chip" role="img" title="${it.legs.some((l) => l.cancelled) ? 'disrupted' : live ? 'live times' : 'timetable times'}"><span class="dot ${live ? 'live' : 'sched'}"></span></span><span class="js-home">${fmtTime(new Date(it.endTime))}</span></span><small class="js-or" hidden></small></div>`;
   };
   const badgeHTML = (l) => `<span class="badge" style="background:${legColor(l)};color:${legText(l)}">${esc(legName(l))}</span>`;
   const BELL = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 22a2.4 2.4 0 0 0 2.4-2.4H9.6A2.4 2.4 0 0 0 12 22Zm7.2-6V11a7.2 7.2 0 0 0-5.4-7V3.2a1.8 1.8 0 1 0-3.6 0V4a7.2 7.2 0 0 0-5.4 7v5L3 17.8v1h18v-1L19.2 16Z"/></svg>';
 
   function stepCardHTML(it) {
     return `<li class="card" ${cardAttrs(it)}>
-      <div class="card-top"><div class="leave"><span class="js-leave">${leaveText(new Date(it.startTime))}</span></div>${homeByHTML(it)}
+      <div class="card-top"><div class="leave"><span class="js-leave" tabindex="-1">${leaveText(new Date(it.startTime))}</span></div>${homeByHTML(it)}
         <button class="bell" data-watch="${esc(itKey(it))}" aria-label="Alert me about this journey">${BELL}</button></div>
       <div class="missed js-missed" hidden></div>
       <ol class="steps">${stepsHTML(it)}</ol>
@@ -491,7 +502,7 @@
   function stepsHTML(it) {
     const step = (t, sched, title, sub, color) => {
       const now = fmtTime(new Date(t)), was = fmtTime(new Date(sched));
-      return `<li${color ? ` style="--c:${color}"` : ''}><div class="at">${now}${was !== now ? `<s>${was}</s>` : ''}</div><div class="do">${title}${sub ? `<small>${sub}</small>` : ''}</div></li>`;
+      return `<li${color ? ` style="--c:${color}"` : ''}><div class="at">${now}${was !== now ? `<s><span class="vh">was </span>${was}</s>` : ''}</div><div class="do">${title}${sub ? `<small>${sub}</small>` : ''}</div></li>`;
     };
     const ride = onBus();
     const riding = ride && itKey(ride.it) === itKey(it);
@@ -537,7 +548,7 @@
     const l = it.legs.find((x) => isTransit(x.mode));
     return `<li class="card mini" ${cardAttrs(it)}>
       ${l ? badgeHTML(l) : '<span class="badge">Walk</span>'}
-      <div class="mid"><b class="js-leave">${leaveText(new Date(it.startTime))}</b><small class="js-row">${rowText(it)}</small></div>${homeByHTML(it)}
+      <button class="mid pick"><b class="js-leave">${leaveText(new Date(it.startTime))}</b><small class="js-row">${rowText(it)}</small></button>${homeByHTML(it)}
     </li>`;
   }
 
@@ -922,11 +933,23 @@
   }
 
   /* ---------------- sky ---------------- */
+  /** How many degrees the sun is above the horizon, to within a degree or so, and whether it's still morning. */
+  function sunAt(t, { lat, lon }) {
+    const rad = Math.PI / 180, d = t / 864e5 + 2440587.5 - 2451545;
+    const g = (357.529 + 0.98560028 * d) * rad;
+    const q = 280.459 + 0.98564736 * d;
+    const l = (q + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * rad, e = 23.439 * rad;
+    const ra = Math.atan2(Math.cos(e) * Math.sin(l), Math.cos(l)) / rad, dec = Math.asin(Math.sin(e) * Math.sin(l));
+    const h = ((((280.4606 + 360.9856474 * d + lon - ra) % 360) + 540) % 360) - 180; // 0 at midday
+    return { up: Math.asin(Math.sin(lat * rad) * Math.sin(dec) + Math.cos(lat * rad) * Math.cos(dec) * Math.cos(h * rad)) / rad, rising: h < 0 };
+  }
+
   function paintSky() {
-    const h = +new Date().toLocaleString('en-GB', { hour: 'numeric', hour12: false, timeZone: 'Europe/London' });
+    const sun = sunAt(Date.now(), state.from || HOME || BRISTOL);
     const sky = $('sky');
     sky.classList.remove('night', 'dawn', 'day', 'dusk');
-    sky.classList.add(h < 6 || h >= 20 ? 'night' : h < 9 ? 'dawn' : h < 17 ? 'day' : 'dusk');
+    sky.classList.add(sun.up < -6 ? 'night' : sun.up > 5 ? 'day' : sun.rising ? 'dawn' : 'dusk');
+    sky.classList.toggle('set', sun.up < -0.8 && sun.up >= -6);
   }
 
   /* ---------------- map ---------------- */
@@ -1144,7 +1167,7 @@
   }
   function showLearnt() {
     const n = HomeOdds.learntFrom(Object.values(learnt()).map((x) => x?.model));
-    if ($('oddsNote')) $('oddsNote').textContent = n ? `Odds learned from ${n} buses` : 'Odds are estimates until your Pi has recorded enough buses';
+    if ($('oddsNote')) $('oddsNote').textContent = n ? `Chances are based on ${n} recorded buses` : 'Chances are rough estimates for now. They improve as more buses are recorded.';
   }
 
   const profiles = new Map(); // tripId → Promise<profile>
@@ -1386,6 +1409,7 @@
       const auto = b.dataset.watch === next;
       const on = alertPrefs.on && (auto || watched.has(b.dataset.watch));
       b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
       b.title = !alertPrefs.on ? 'Turn on delay alerts' : auto ? 'Your next journey is always watched' : on ? 'Watching for delays: tap to stop' : 'Tap to watch for delays';
     });
   }
@@ -1696,8 +1720,8 @@
   function renderAlertControls() {
     const btn = $('alertToggle');
     btn.classList.toggle('on', alertPrefs.on);
-    btn.setAttribute('aria-pressed', String(alertPrefs.on));
-    btn.textContent = alertPrefs.on ? 'Alerts on' : 'Alerts off';
+    btn.textContent = alertPrefs.on ? 'Alerts on' : 'Turn on alerts';
+    btn.setAttribute('aria-label', alertPrefs.on ? 'Alerts on. Turn off' : 'Turn on alerts');
     $('alertMin').value = String(alertPrefs.min);
     $('alertMin').disabled = !alertPrefs.on;
     const perm = 'Notification' in window ? Notification.permission : 'unsupported';
@@ -1842,13 +1866,18 @@
   }
 
   /* ---------------- boot ---------------- */
+  /** Text at about 1.5 times the usual size or more needs a different layout. */
+  function fitText() { document.documentElement.classList.toggle('big-text', parseFloat(getComputedStyle(document.documentElement).fontSize) >= 24); }
+
   function boot() {
+    fitText();
+    window.addEventListener('resize', fitText);
     paintSky();
     $('setBtn')?.addEventListener('click', () => openSettings($('setPanel').hidden));
     $('refreshBtn').addEventListener('click', () => { state.from?.source === 'gps' ? startFromGps() : refresh(true); });
     $('changeFrom').addEventListener('click', () => { const f = $('fromForm'); !f.hidden && state.editing === 'from' ? (f.hidden = true) : openFromForm('from'); });
     $('changeHome').addEventListener('click', () => { const f = $('fromForm'); !f.hidden && state.editing === 'home' ? (f.hidden = true) : openFromForm('home'); });
-    if (HOME) { $('homeName').textContent = HOME.name; $('changeHome').textContent = 'change'; }
+    if (HOME) { $('homeName').textContent = HOME.name; setHomeBtn(); }
     $('fromInput').addEventListener('input', onSuggestInput);
     $('fromForm').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -1869,10 +1898,10 @@
       store.set(null); $('fromForm').hidden = true; startFromGps();
     });
     document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
+      document.querySelectorAll('.tab').forEach((x) => { x.classList.toggle('active', x === t); x.setAttribute('aria-pressed', String(x === t)); });
       state.filter = t.dataset.filter; state.selected = 0; state.pick = null; render();
     }));
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { paintSky(); state.from?.source === 'gps' ? startFromGps() : refresh(); } });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { fitText(); paintSky(); state.from?.source === 'gps' ? startFromGps() : refresh(); } });
     setInterval(tick, 1000);
     setInterval(() => { paintSky(); if (!document.hidden || alertPrefs.on) refresh(true); }, REFRESH_MS);
     setupAlertControls();
@@ -1887,7 +1916,7 @@
     // ?home=lat,lon sets home (handy for a Shortcut); it's saved on this device only.
     const hq = new URLSearchParams(location.search).get('home');
     const hm = hq && hq.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
-    if (hm) { HOME = { lat: +hm[1], lon: +hm[2], name: 'Home' }; try { localStorage.setItem(HOME_KEY, JSON.stringify(HOME)); } catch { /* ignore */ } $('homeName').textContent = 'Home'; $('changeHome').textContent = 'change'; }
+    if (hm) { HOME = { lat: +hm[1], lon: +hm[2], name: 'Home' }; try { localStorage.setItem(HOME_KEY, JSON.stringify(HOME)); } catch { /* ignore */ } $('homeName').textContent = 'Home'; setHomeBtn(); }
 
     // ?from=lat,lon lets an iOS Shortcut pass in the current location directly.
     const q = new URLSearchParams(location.search).get('from');

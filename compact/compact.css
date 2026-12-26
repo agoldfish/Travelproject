@@ -6,19 +6,19 @@
   border-radius: 0 0 18px 18px;
 }
 .compact .hero-row { margin-top: 0; gap: 12px; }
-.compact .hero { width: 72px; height: 72px; }
-.compact .hero-big { padding-top: 23px; font-size: 24px; }
-.compact .hero-big small { font-size: 11px; }
-.compact .hero-big.clock { font-size: 18px; }
-.compact .hero-sub { font-size: 14px; margin: 1px 0 4px; }
-.compact .hero-actions { align-self: flex-start; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-.compact .view-switch { margin: 0; background: transparent; color: var(--ink); border: 1.5px solid var(--line); font-size: 12px; padding: 4px 10px; }
+.compact .hero { width: calc(var(--u) * 4.5); height: calc(var(--u) * 4.5); }
+.compact .hero-big { padding-top: calc(var(--u) * 1.44); font-size: calc(var(--u) * 1.5); }
+.compact .hero-big small { font-size: calc(var(--u) * .72); }
+.compact .hero-big.clock { font-size: calc(var(--u) * 1.125); }
+.compact .hero-sub { font-size: .875rem; margin: 1px 0 4px; }
+.compact .hero-actions { align-self: flex-start; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 20px; }
+.compact .view-switch { margin: 0; background: transparent; color: var(--ink); border: 1.5px solid var(--line); font-size: .75rem; padding: 4px 10px; }
 
 /* Cards: tighter, and only the selected journey shows its legs. */
 .compact .journeys { gap: 8px; }
 .compact .card { padding: 10px 12px; border-radius: 16px; }
-.compact .leave { font-size: 19px; }
-.compact .arrive .t { font-size: 18px; }
+.compact .leave { font-size: 1.1875rem; }
+.compact .arrive .t { font-size: 1.125rem; }
 .compact .ribbon { height: 22px; margin: 7px 0 2px; }
 .compact .card:not(.selected) .legs { display: none; }
 .compact .card.selected .legs { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); gap: 6px; }
@@ -26,7 +26,7 @@
 /* Colour key under the list. */
 .key {
   display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px;
-  margin: 14px 0 0; font-size: 12px; font-weight: 700; color: var(--muted);
+  margin: 14px 0 0; font-size: .75rem; font-weight: 700; color: var(--muted);
 }
 .key > span { display: inline-flex; align-items: center; gap: 5px; }
 .key .k { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
@@ -40,7 +40,7 @@
 }
 .options summary {
   list-style: none; display: flex; align-items: center; gap: 10px;
-  min-height: 48px; padding: 0 16px; font-weight: 800; font-size: 16px; cursor: pointer;
+  min-height: 48px; padding: 0 16px; font-weight: 800; font-size: 1rem; cursor: pointer;
 }
 .options summary::-webkit-details-marker { display: none; }
 .options summary::after {
@@ -55,10 +55,10 @@
   min-height: 44px; padding: 6px 0; border-top: 1px solid var(--line); margin: 0;
 }
 .compact .from-bar + .from-bar { margin-top: 0; }
-.compact .from-form { margin: 0 0 8px; }
+.compact .from-form { margin: 6px 0 8px; }
 .compact .opt-row .tabs { margin: 0; }
 .compact .alert-bar { margin-top: 0; }
-.opt-foot { display: block; font-size: 12px; color: var(--muted); line-height: 1.7; padding-top: 10px; }
+.opt-foot { display: block; font-size: .75rem; color: var(--muted); line-height: 1.7; padding-top: 10px; }
 
 /* ===== Plain palette (Dec 2026) =====
    Flat, high-contrast and glanceable: no gradients, tints, blur, shadows or motion.
@@ -72,7 +72,7 @@
   --bg: #f7f7f5; --card: #ffffff; --ink: #111214; --muted: #55575e; --line: #dcdcd8;
   --bus: #0b5fc4; --train: #a85300; --walk: #8a8c93;
   --live: #1b7f3b; --late: #c42b1c; --sched: #9a9ca3;
-  --accent: var(--ink); --accent-2: var(--late);
+  --accent: var(--ink); --accent-2: var(--late); --link: var(--ink); --good: var(--live); --fill: var(--ink);
   --shadow: none;
 }
 @media (prefers-color-scheme: dark) {

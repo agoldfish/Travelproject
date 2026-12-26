@@ -50,24 +50,24 @@
   <main>
     <section class="set-row">
       <span class="route" id="routeLine"></span>
-      <button id="setBtn" class="set-btn" aria-expanded="false" aria-controls="setPanel">Change</button>
-      <button id="alertToggle" class="alert-toggle" aria-pressed="false">Alerts off</button>
+      <button id="setBtn" class="set-btn" aria-expanded="false" aria-controls="setPanel">Options</button>
+      <button id="alertToggle" class="alert-toggle">Turn on alerts</button>
     </section>
     <div id="setPanel" class="set-panel" hidden>
     <section class="from-bar">
       <span class="from-label">From</span>
       <span id="fromName" class="from-name">your location</span>
-      <button id="changeFrom" class="link-btn">change</button>
+      <button id="changeFrom" class="link-btn" aria-label="Change where you're starting from">Change</button>
     </section>
     <section class="from-bar">
       <span class="from-label">To</span>
       <span id="homeName" class="from-name">not set</span>
-      <button id="changeHome" class="link-btn">set home</button>
+      <button id="changeHome" class="link-btn" aria-label="Set home">Set home</button>
     </section>
     <form id="fromForm" class="from-form" hidden>
-      <input id="fromInput" type="search" placeholder="Type a place, stop or postcode" autocomplete="off">
-      <button type="submit" class="pill">Go</button>
-      <button type="button" id="useGps" class="pill ghost">Use GPS</button>
+      <input id="fromInput" type="search" aria-label="Search for a place" placeholder="Type a place, stop or postcode" autocomplete="off">
+      <button type="submit" class="pill">Search</button>
+      <button type="button" id="useGps" class="pill ghost">Use my location</button>
       <ul id="suggestions" class="suggestions"></ul>
     </form>
 
@@ -87,11 +87,11 @@
 
     <small id="oddsNote" class="alert-hint odds-note"></small>
 
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-filter="all" role="tab">Best</button>
-      <button class="tab" data-filter="bus" role="tab">Bus only</button>
-      <button class="tab" data-filter="train" role="tab">With train</button>
-    </nav>
+    <div class="tabs" role="group" aria-label="Which journeys to show">
+      <button class="tab active" data-filter="all" aria-pressed="true">Best</button>
+      <button class="tab" data-filter="bus" aria-pressed="false">Bus only</button>
+      <button class="tab" data-filter="train" aria-pressed="false">With train</button>
+    </div>
     <a href="compact/" class="link-btn plain-link">Switch to the plain view</a>
     </div>
 

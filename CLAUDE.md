@@ -114,6 +114,10 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   started them again, and a wobbling delay sent late/back on time/late. Now remembered per bus (`tripKey`), with one
   "early" and one "back on time" each (`decideAlert`). The Worker saves alert memory before sending, and sends nothing
   if the save fails. Two sessions had changed the same code that day: fetch `main` before starting work.
+- Apple guidelines pass (26 Dec 2026, owner chose all 15 changes): text sizes are in rem, which follows the iPhone's text size
+  setting (`-apple-system-body` on `html`; `fitText` adds `.big-text` from 1.5 times). Coloured words use `--link`/`--good`, white
+  words sit on `--fill`; `--accent` and `--live` are for shapes only (too pale to read). Every control takes a 44 px finger through
+  an invisible `::after`; a test checks each one, so leave room between neighbours. The sky follows the real sun (`sunAt`).
 - The native iOS app (Live Activity) is in `agoldfish/iOS-thing` (`home-time-live-activity/`): Phase 1 code is
   written but has never been compiled (no Mac reachable from cloud sessions). PR #2 there is open.
 

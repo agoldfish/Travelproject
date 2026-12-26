@@ -1720,8 +1720,8 @@
   function renderAlertControls() {
     const btn = $('alertToggle');
     btn.classList.toggle('on', alertPrefs.on);
-    btn.textContent = alertPrefs.on ? 'Alerts on' : 'Turn on alerts';
-    btn.setAttribute('aria-label', alertPrefs.on ? 'Alerts on. Turn off' : 'Turn on alerts');
+    btn.textContent = alertPrefs.on ? 'Alerts on' : 'Alert me';
+    btn.setAttribute('aria-label', alertPrefs.on ? 'Alerts on. Turn off' : 'Alert me');
     $('alertMin').value = String(alertPrefs.min);
     $('alertMin').disabled = !alertPrefs.on;
     const perm = 'Notification' in window ? Notification.permission : 'unsupported';

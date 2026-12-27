@@ -4,21 +4,25 @@
   'use strict';
 
   const API = 'https://api.transitous.org/api/v1';
-  const BRISTOL = { lat: 51.4545, lon: -2.5879 }; // search bias before home is set
+  // Another version of the app (e.g. alex/) sets window.HOME_EDITION before this file loads:
+  // { id, centre: { lat, lon }, learnt: false }. Each keeps its own settings, as all versions share one site's storage.
+  const EDITION = window.HOME_EDITION || {};
+  const CENTRE = EDITION.centre || { lat: 51.4545, lon: -2.5879 }; // where to search first until home is set (Bristol)
+  const KEYS = EDITION.id ? `hometime-${EDITION.id}` : 'hometime';
   const REFRESH_MS = 60_000;
   const LIVE_MS = 20_000;
   // Your Cloudflare Worker address (see worker/README.md), e.g. 'https://hometime-bods.you.workers.dev'.
   // Leave empty to turn live bus tracking off. Opening the app once with ?proxy=URL also works.
   const BODS_PROXY = 'https://travelproject.fpgwyz676j.workers.dev';
-  const PROXY_KEY = 'hometime.proxy';
-  const ALERT_PREF_KEY = 'hometime.alerts';
-  const ALERTED_KEY = 'hometime.alerted';
-  const WATCH_KEY = 'hometime.watch';
-  const PUSH_SYNC_KEY = 'hometime.pushSync';
-  const RIDE_KEY = 'hometime.riding';
-  const SPREAD_CACHE_KEY = 'hometime.spread';
-  const STORE_KEY = 'hometime.from';
-  const HOME_KEY = 'hometime.home';
+  const PROXY_KEY = `${KEYS}.proxy`;
+  const ALERT_PREF_KEY = `${KEYS}.alerts`;
+  const ALERTED_KEY = `${KEYS}.alerted`;
+  const WATCH_KEY = `${KEYS}.watch`;
+  const PUSH_SYNC_KEY = `${KEYS}.pushSync`;
+  const RIDE_KEY = `${KEYS}.riding`;
+  const SPREAD_CACHE_KEY = `${KEYS}.spread`;
+  const STORE_KEY = `${KEYS}.from`;
+  const HOME_KEY = `${KEYS}.home`;
 
   const RAIL = new Set(['RAIL', 'REGIONAL_RAIL', 'REGIONAL_FAST_RAIL', 'LONG_DISTANCE', 'HIGHSPEED_RAIL', 'NIGHT_RAIL', 'SUBURBAN', 'METRO', 'SUBWAY']);
   const MODE = {
@@ -206,7 +210,7 @@
     suggestTimer = setTimeout(async () => {
       suggestCtl?.abort(); suggestCtl = new AbortController();
       try {
-        const list = await getJSON(`${API}/geocode?text=${encodeURIComponent(q)}&place=${(HOME || state.from || BRISTOL).lat},${(HOME || state.from || BRISTOL).lon}&placeBias=4`, suggestCtl.signal);
+        const list = await getJSON(`${API}/geocode?text=${encodeURIComponent(q)}&place=${(HOME || state.from || CENTRE).lat},${(HOME || state.from || CENTRE).lon}&placeBias=4`, suggestCtl.signal);
         const gb = list.filter((x) => x.country === 'GB' || !x.country).slice(0, 6);
         $('suggestions').innerHTML = gb.map((x, i) => {
           const area = (x.areas || []).filter((a) => a.adminLevel >= 6 && a.adminLevel <= 10).map((a) => a.name).slice(0, 2).join(', ');
@@ -320,8 +324,33 @@
     return state.all
       .filter((it) => +new Date(it.endTime) + Math.max(0, shiftOf(it)) > now)
       .filter(inFilter)
+      .filter(worthIt)
       .slice(0, 6);
   }
+
+  /*
+   * The owner would rather wait a few minutes than change more often. So a journey is left out when one with fewer
+   * changes, that you can still catch, gets you home less than CHANGE_WORTH_MS later for each change saved. That one
+   * may also leave earlier, by up to as much. Goes by live times, with some slack so journeys don't come and go.
+   */
+  const CHANGE_WORTH_MS = 10 * 60e3, CHANGE_SLACK_MS = 2 * 60e3;
+  const changesIn = (it) => it.transfers ?? Math.max(0, it.legs.filter((l) => isTransit(l.mode)).length - 1);
+  const fiddly = new Set(); // itKeys being left out
+  function worthIt(it, _, list) {
+    const key = itKey(it), end = outlook(it).end, now = Date.now(), n = changesIn(it);
+    // Never the one you're on, tapped open or asked to be told about.
+    const mine = key === state.pick || watched.has(key) || (ridingNow && itKey(ridingNow.it) === key);
+    const out = n > 0 && !mine && !!end && list.some((b) => {
+      const saved = n - changesIn(b);
+      if (saved <= 0 || busGone(b) || plainLeave(b) < now - 60e3) return false;
+      const o = outlook(b), most = saved * CHANGE_WORTH_MS + (fiddly.has(key) ? CHANGE_SLACK_MS : 0);
+      return !!o.end && !o.missed && o.end - end < most && plainLeave(it) - plainLeave(b) < most;
+    });
+    if (out) fiddly.add(key); else fiddly.delete(key);
+    return !out;
+  }
+  /** The journeys left out: their buses are still followed, in case you get on one. */
+  const leftOut = () => state.all.filter((it) => fiddly.has(itKey(it)) && inFilter(it) && +new Date(it.endTime) > Date.now());
 
   /** The journeys on screen: the one you're on (if any), then the ones you could take. */
   function listed() {
@@ -739,7 +768,7 @@
    */
   function stopAdvice(list, here = departuresHere(list)) {
     if (!TIMELINE || !here.length) return { main: here[0], text: '' };
-    const now = Date.now(), others = [...list, ...state.slower];
+    const now = Date.now(), others = [...new Set([...list, ...leftOut(), ...state.slower])]; // any of these is another way home
     const slow = departuresHere(state.slower).filter((x) => !here.some((y) => y.l.tripId === x.l.tripId));
     const all = [...here, ...slow].sort((x, y) => x.a.t - y.a.t);
     const options = all.map((x) => ({
@@ -945,7 +974,7 @@
   }
 
   function paintSky() {
-    const sun = sunAt(Date.now(), state.from || HOME || BRISTOL);
+    const sun = sunAt(Date.now(), state.from || HOME || CENTRE);
     const sky = $('sky');
     sky.classList.remove('night', 'dawn', 'day', 'dusk');
     sky.classList.add(sun.up < -6 ? 'night' : sun.up > 5 ? 'day' : sun.rising ? 'dawn' : 'dusk');
@@ -957,7 +986,7 @@
   function drawMap(it, keepView = false) {
     if (!window.L) return;
     if (!map) {
-      map = L.map('map', { zoomControl: false, attributionControl: false }).setView([BRISTOL.lat, BRISTOL.lon], 11);
+      map = L.map('map', { zoomControl: false, attributionControl: false }).setView([CENTRE.lat, CENTRE.lon], 11);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
       layer = L.layerGroup().addTo(map);
     }
@@ -1133,7 +1162,7 @@
       try {
         const r = await getJSON(`${API}/plan?fromPlace=${s.lat},${s.lon}&toPlace=${HOME.lat},${HOME.lon}&time=${encodeURIComponent(new Date(missed.arrive).toISOString())}&numItineraries=4&maxPreTransitTime=1500&maxPostTransitTime=1500${hasRail(it) ? '' : '&transitModes=BUS,COACH'}`, undefined, 15000);
         const options = [...(r.itineraries || []), ...(r.direct || [])].filter((x) => +new Date(x.startTime) >= missed.arrive - 60e3 && !x.legs.some((l) => l.cancelled || l.tripId === missed.leg.tripId));
-        entry.options = options.sort((a, b) => new Date(a.endTime) - new Date(b.endTime));
+        entry.options = options.sort((a, b) => (new Date(a.endTime) - new Date(b.endTime)) + (changesIn(a) - changesIn(b)) * CHANGE_WORTH_MS); // see worthIt
         entry.busy = false;
       } catch { onward.delete(key); /* planner trouble: still looking, ask again next time round */ }
     }));
@@ -1150,7 +1179,7 @@
   const learnt = () => (spreads ||= readJSON(SPREAD_CACHE_KEY, {}) || {});
   const spreadModel = (l) => learnt()[spreadLine(l)]?.model || null;
   async function learnSpreads() {
-    if (!proxyUrl) return;
+    if (!proxyUrl || EDITION.learnt === false) return;
     const now = Date.now(), lines = new Set(withRide().flatMap((it) => it.legs).map(spreadLine));
     const due = [...lines].filter((x) => /^[A-Z0-9]{1,8}$/.test(x) && !(now - learnt()[x]?.at < 24 * 3600e3));
     if (!due.length) return;
@@ -1191,7 +1220,7 @@
       const now = Date.now();
       const legs = [];
       const seen = new Set();
-      for (const it of withRide()) {
+      for (const it of [...withRide(), ...leftOut()]) {
         for (const l of it.legs) {
           if (!isBusLeg(l) || seen.has(liveKey(l))) continue;
           const dep = +new Date(l.from.scheduledDeparture || l.startTime);
@@ -1509,7 +1538,7 @@
         if (on || !(due || gone) || now - at > BOARDING_MS) waitingAt = null;
       }
     }
-    const here = ridingNow?.seen ? [] : departuresHere(list);
+    const here = ridingNow?.seen ? [] : departuresHere([...list, ...leftOut()]);
     if (here.length) {
       // As your bus pulls away, GPS can still say "at the stop" for a bit. Don't take that as waiting for the
       // next one until two minutes have gone by.
@@ -1931,7 +1960,9 @@
     }
 
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
+      // An edition has its own copy of the worker, so its alerts open it and its saved files are its own.
+      const own = EDITION.id && [`../sw.js?edition=${EDITION.id}`, { scope: './' }];
+      navigator.serviceWorker.register(...(own || ['sw.js'])).catch(() => {});
     }
   }
 

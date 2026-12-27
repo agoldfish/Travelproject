@@ -28,7 +28,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   `tightChange` warns of a change you may miss, and `findConnections` asks what follows it beforehand (at most 3 journeys, every 10 min).
   `stopAdvice` is the one instruction at the stop. `learnSpreads` fetches `/spread` once a day per route; all works without it.
 - `sw.js`: offline shell, push handler, notification click. Files are served from one saved version, so phones only get a change
-  when `CACHE` is bumped, and show it the second time the app is opened. A test fails, with the fingerprint to paste, if you forget.
+  when `VERSION` in `sw.js` is bumped, and show it the second time the app is opened. A test fails, with the fingerprint to paste, if you forget.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push
   subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has documents with one writer each:
   `subs` (phones) and `alert-state` (the cron: what's been alerted, plus failed pushes to retry). Keep it that way. `worker/dist/hometime-worker.js` is
@@ -44,6 +44,9 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   just gone count; a bus standing at the stop doesn't. Real config, `.env` and recordings are git-ignored: they'd show the owner's routes.
 - `worker/src/spread.js`: `PUT /spread` (from the Pi, secret `SPREAD_KEY`) and `GET /spread?line=X`. A third KV document, `spread`,
   written only by the PUT. Without the secret both answer 501; `/health` → `learntSpread` says so.
+- `alex/`: "Alex's version", for Brighton & Hove. The same `app.js`, `style.css` and Worker; `alex/edition.js` (`HOME_EDITION`) sets
+  the search centre, its own storage keys (`hometime-alex.*`) and no learnt timings (the recorder's are Bristol's, and route numbers clash).
+  It registers `sw.js?edition=alex`, so alerts open it. `alex/index.html` is a copy of `index.html`: change both.
 - `vendor/`: Leaflet 1.9.4, hosted here and loaded last so a slow site can't hold up the app.
 - Who notifies: the Worker, for a bus or train on the last watch list it accepted (`serverSends`); otherwise the app, which then
   tells the Worker what it has said (`told`) so nothing is said twice. Bus cancellations are always the app's: the Worker can't see them.
@@ -71,6 +74,19 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
     like `'guess'`, it never sets off alerts.
   - Arrival error in that replay (up to 20 min ahead): 1.7 min on average for exact matches, 2.5 for best matches.
     Letting a delay fade with distance helped half the buses and not the other half, so it isn't used.
+
+- Brighton (checked live 27 Dec 2026): Transitous has the timetables and BODS the live buses. Stagecoach, Compass and Metrobus
+  send `OriginAimedDepartureTime`, so match exactly. **Brighton & Hove Buses (`BHBC`) sends no start time**, and its journey
+  numbers (outbound even, inbound odd, in time order) aren't in the BODS timetable (`vj_158`), so its buses are only ever
+  `'guess'`: live position and arrival, but no delay alerts and no "get off soon" from the live bus.
+  - The way to match them exactly (not built yet): the operator's TransXChange has `TicketMachine/JourneyCode` = BODS `journeyRef`, with
+    `DepartureTime`. https://data.discoverpassenger.com/operator/brightonhove (`/dataset/current/download/txc`, 9 MB, no key). All 64
+    buses on 8 routes had one run that day and fitted its times. Numbers mean different runs on different days, and a new timetable
+    came with nearly every date over New Year, so it needs refreshing daily. Too big for the Worker to unpack itself.
+
+## Fewer changes (owner's request, 27 Dec 2026)
+- The owner would rather wait a few minutes for a simpler journey. `worthIt` in `app.js` leaves out a journey if one with fewer changes
+  gets home less than 10 min later per change saved (`CHANGE_WORTH_MS`). The next way home after a missed connection is picked the same way.
 
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,

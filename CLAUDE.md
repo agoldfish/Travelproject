@@ -72,6 +72,10 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   - Arrival error in that replay (up to 20 min ahead): 1.7 min on average for exact matches, 2.5 for best matches.
     Letting a delay fade with distance helped half the buses and not the other half, so it isn't used.
 
+## Fewer changes (owner's request, 27 Dec 2026)
+- The owner would rather wait a few minutes for a simpler journey. `worthIt` in `app.js` leaves out a journey if one with fewer changes
+  gets home less than 10 min later per change saved (`CHANGE_WORTH_MS`). The next way home after a missed connection is picked the same way.
+
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,
   fake the proxy with `page.route`, and fake geolocation in the context. Use made-up or public places for

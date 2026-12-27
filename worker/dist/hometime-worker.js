@@ -396,6 +396,50 @@ var require_live = __commonJS({
         }
         return { count, pos, near: st[i].name };
       }
+      function rideProfile(leg) {
+        const stops = [leg.from, ...leg.intermediateStops || [], leg.to];
+        if (leg.legGeometry?.points) return buildProfile(leg);
+        const raw = stops.map((s) => ({ name: s.name, stopId: s.stopId, lat: s.lat, lon: s.lon, sched: ms(s.scheduledDeparture) || ms(s.scheduledArrival) }));
+        return profileFromPoints(raw.map((s) => [s.lat, s.lon]), raw);
+      }
+      const ARRIVED_M = 50, GPS_FRESH_MS = 3e4, GPS_LOST_MS = 5 * 6e4;
+      function followRide(profile, fix, prev, now = Date.now()) {
+        const st = profile.stops, first = st[0], end = st[st.length - 1];
+        const paced = (t) => prev ? schedAt(profile, prev.along) + (t - prev.fixAt) : t;
+        let along, fixAt, est = false;
+        if (fix && now - fix.at <= GPS_FRESH_MS && !(fix.accuracy > 200)) {
+          const w = locateOnRoute(profile, fix.lat, fix.lon, paced(fix.at));
+          if (!w || w.off > ON_ROUTE_M + 30) return null;
+          along = w.d;
+          fixAt = fix.at;
+          if (prev && along < prev.along && prev.along - along < 150) along = prev.along;
+        } else if (prev && now - prev.fixAt <= GPS_LOST_MS) {
+          along = prev.arrivedAt ? prev.along : Math.max(prev.along, Math.min(distAtTime(profile, paced(now)), end.dist - ARRIVED_M - 1));
+          fixAt = prev.fixAt;
+          est = true;
+        } else return null;
+        along = Math.max(first.dist, Math.min(end.dist, along));
+        const arrivedAt = prev?.arrivedAt || (along >= end.dist - ARRIVED_M ? now : null);
+        let i = 0;
+        while (i < st.length - 1 && st[i + 1].dist <= along + 15) i++;
+        const left = arrivedAt ? 0 : Math.max(1, st.length - 1 - i);
+        const eta = arrivedAt || now + Math.max(0, end.sched - schedAt(profile, along));
+        const span = end.dist - first.dist;
+        return {
+          along: est ? prev.along : along,
+          fixAt,
+          est,
+          arrivedAt,
+          eta,
+          late: eta - end.sched,
+          stopsAway: left,
+          toGoM: end.dist - along,
+          frac: span > 0 ? (along - first.dist) / span : 1,
+          strip: stopStrip(profile, st.length - 1, along, st.length),
+          // The stops still to come, yours last, with when you should reach each.
+          ahead: st.slice(st.length - Math.max(1, left)).map((s) => ({ name: s.name, eta: s === end ? eta : now + Math.max(0, s.sched - schedAt(profile, along)) }))
+        };
+      }
       function searchBox(profile, boardIdx, maxSpan = 0.5, pad = 0.01) {
         const board = profile.stops[boardIdx];
         const pts = profile.pts.filter((_, i) => profile.cum[i] <= board.dist + 100 && profile.cum[i] >= board.dist - 3e4);
@@ -554,7 +598,7 @@ var require_live = __commonJS({
       }
       const LEAVE_QUIET_MS = 8 * 6e4;
       const tripKey = (key) => String(key).split("|")[0];
-      const api = { tripKey, FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, journeyOutlook, directionFit, sameWay, stationCode, trainStatus, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox, stopStrip };
+      const api = { tripKey, FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, journeyOutlook, directionFit, sameWay, stationCode, trainStatus, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox, stopStrip, rideProfile, followRide };
       if (typeof module !== "undefined" && module.exports) module.exports = api;
       else root.HomeLive = api;
     })(typeof self !== "undefined" ? self : exports);

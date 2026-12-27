@@ -464,6 +464,52 @@
     return { count, pos, near: st[i].name };
   }
 
+  /* ---------------- on board: your own position ----------------
+   * The phone's GPS on the shape of the route, from where you got on to where you get off. Works for any bus or
+   * train, live signal or not.
+   */
+  /** Route profile of just your part of the trip, from the plan itself, so it needs no signal. */
+  function rideProfile(leg) {
+    const stops = [leg.from, ...(leg.intermediateStops || []), leg.to];
+    if (leg.legGeometry?.points) return buildProfile(leg);
+    const raw = stops.map((s) => ({ name: s.name, stopId: s.stopId, lat: s.lat, lon: s.lon, sched: ms(s.scheduledDeparture) || ms(s.scheduledArrival) }));
+    return profileFromPoints(raw.map((s) => [s.lat, s.lon]), raw); // no shape: straight from stop to stop
+  }
+  const ARRIVED_M = 50, GPS_FRESH_MS = 30e3, GPS_LOST_MS = 5 * 60e3;
+  /**
+   * Where you are on it. fix: { lat, lon, accuracy, at }; prev: the last answer, or null.
+   * Between fixes (a tunnel, a weak signal) it moves on at the timetable's pace for up to 5 minutes, marked est.
+   * Null if it can't tell, or you aren't on the route.
+   */
+  function followRide(profile, fix, prev, now = Date.now()) {
+    const st = profile.stops, first = st[0], end = st[st.length - 1];
+    // Late or early, carry on from where you were, so that a road used twice isn't mixed up.
+    const paced = (t) => (prev ? schedAt(profile, prev.along) + (t - prev.fixAt) : t);
+    let along, fixAt, est = false;
+    if (fix && now - fix.at <= GPS_FRESH_MS && !(fix.accuracy > 200)) {
+      const w = locateOnRoute(profile, fix.lat, fix.lon, paced(fix.at));
+      if (!w || w.off > ON_ROUTE_M + 30) return null;
+      along = w.d; fixAt = fix.at;
+      if (prev && along < prev.along && prev.along - along < 150) along = prev.along; // GPS wobble, not reversing
+    } else if (prev && now - prev.fixAt <= GPS_LOST_MS) {
+      along = prev.arrivedAt ? prev.along : Math.max(prev.along, Math.min(distAtTime(profile, paced(now)), end.dist - ARRIVED_M - 1));
+      fixAt = prev.fixAt; est = true;
+    } else return null;
+    along = Math.max(first.dist, Math.min(end.dist, along));
+    const arrivedAt = prev?.arrivedAt || (along >= end.dist - ARRIVED_M ? now : null);
+    let i = 0;
+    while (i < st.length - 1 && st[i + 1].dist <= along + 15) i++;
+    const left = arrivedAt ? 0 : Math.max(1, st.length - 1 - i);
+    const eta = arrivedAt || now + Math.max(0, end.sched - schedAt(profile, along));
+    const span = end.dist - first.dist;
+    return {
+      along: est ? prev.along : along, fixAt, est, arrivedAt, eta, late: eta - end.sched, stopsAway: left, toGoM: end.dist - along,
+      frac: span > 0 ? (along - first.dist) / span : 1, strip: stopStrip(profile, st.length - 1, along, st.length),
+      // The stops still to come, yours last, with when you should reach each.
+      ahead: st.slice(st.length - Math.max(1, left)).map((s) => ({ name: s.name, eta: s === end ? eta : now + Math.max(0, s.sched - schedAt(profile, along)) })),
+    };
+  }
+
   /** Box the bus must be in if it hasn't reached your stop yet: [minLat, maxLat, minLon, maxLon]. */
   function searchBox(profile, boardIdx, maxSpan = 0.5, pad = 0.01) {
     const board = profile.stops[boardIdx];
@@ -673,7 +719,7 @@
    */
   const tripKey = (key) => String(key).split('|')[0];
 
-  const api = { tripKey, FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, journeyOutlook, directionFit, sameWay, stationCode, trainStatus, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox, stopStrip };
+  const api = { tripKey, FRESH_S, HOLD_S, keepLast, alightingIndex, alightReminder, LEAVE_QUIET_MS, leaveReminder, leaveShift, journeyOutlook, directionFit, sameWay, stationCode, trainStatus, ukMinutes, alertMessage, compactProfile, restoreProfile, profileFromPoints, decideAlert, decodePolyline, buildProfile, schedAt, distAtTime, locateOnRoute, boardingIndex, matchVehicle, liveStatus, searchBox, unionBox, stopStrip, rideProfile, followRide };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomeLive = api;
 })(typeof self !== 'undefined' ? self : this);

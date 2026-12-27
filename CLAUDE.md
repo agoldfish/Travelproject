@@ -93,6 +93,14 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   iPhones have no vibration for web pages, so the Worker sends the alert again 3 times, 4 s apart (`repeatAlerts`, nothing saved),
   and `sw.js` closes the last one first. "Send a test alert" repeats the same way. iOS decides how strong each buzz is.
 
+## On board (owner's request, 27 Dec 2026)
+- `followRide` in `live.js` puts the phone's GPS on the shape of the route from the plan (`rideProfile`), so it works for trains and buses
+  with no live signal: stops to go, next stop, distance, times, and how late you are. `followMe` in `app.js` runs it each second into
+  `onRoute`, which beats every other source for that leg (`legDelay`, `checkAlight`, `showOnBus`, `aheadHTML`). With no fix for 30 s it moves on
+  at the timetable's pace, marked `est`, for up to 5 min. Web pages stop when the phone is locked: then only the Worker's alerts work.
+- `lateOne`: an untracked bus over 2 min late is dropped from the list, so buses you were just waiting for are remembered (`lately`).
+- Simulated on 93 real Bristol rides, 6 min late with 10 m wobble: 17 of 7,707 positions lost or over 200 m out, on two routes that double back.
+
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,
   fake the proxy with `page.route`, and fake geolocation in the context. Use made-up or public places for

@@ -489,3 +489,37 @@ onPhone('time to get off: a strong vibration, over and over, until you touch the
   const m = await strong(q);
   assert.ok(m >= 14 && m <= 19, `${m} times in a minute`);
 });
+
+onPhone('on a bus with no live signal, your own position shows the next stop, how far, and when', async (open) => {
+  const a = new Run('A', T - 5 * MIN, { hidden: true, delay: 3 }), b = new Run('B', T + 45 * MIN);
+  const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a), fromStop(b)) });
+  await p.until(T + 8 * MIN);
+  await p.ride(a, 3.5 * MIN);
+  assert.match(await p.hero(), /You're on the Y1 \| 7stops \| Get off at Stop 20, about 17:18 \| Home by 17:23/); // 3 minutes late, though no bus says so
+  assert.match(await p.text('#heroWhy'), /^Next: Stop 14 · 1\.[78] miles to go$/);
+  assert.match((await p.text('.steps')).replace(/\s+/g, ' '), /17:12 Stop 14 17:13 Stop 15 17:14 Stop 16 and 3 more before yours/);
+  assert.equal(await p.js(() => document.querySelectorAll('#strip i').length), 11, 'every stop from yours to yours');
+  // In traffic: a phone that isn't moving answers when asked (this test browser doesn't), so the signal isn't lost.
+  const [lat, lon] = at(a.pos(p.sim.now));
+  await p.js(`navigator.geolocation.getCurrentPosition = (ok) => setTimeout(() => ok({ coords: { latitude: ${lat}, longitude: ${lon}, accuracy: 10 } }), 10)`);
+  await p.go(60e3);
+  assert.doesNotMatch(await p.text('#heroWhy'), /estimated/);
+  a.delay = 4;
+  await p.ride(a, 5 * MIN); // two stops before yours
+  assert.ok((await p.banners()).some((x) => /Get off soon: Stop 20/.test(x)));
+});
+
+onPhone('on a train: minutes to your station, and a tunnel does not lose you', async (open) => {
+  const a = new Run('A', T - 60 * MIN), t = train('t1', T + 3 * MIN, T + 15 * MIN);
+  const from = at(20), pos = (m) => { const f = Math.max(0, Math.min(1, (m - 3) / 12)); return [from[0] + f * (t.to.lat - from[0]), from[1] + f * (t.to.lon - from[1])]; };
+  const its = [journey(t, walk(T + 15 * MIN, T + 19 * MIN, END))];
+  const p = await open({ runs: [a], plan: plannerWith(...its) }, { pos: from });
+  await p.until(T + 3 * MIN);
+  for (let m = 3; m < 7; m += 1 / 6) { await p.move(pos(m)); await p.go(10e3); }
+  assert.match(await p.hero(), /You're on the .* \| 8min \| Get off at Bristol Parkway, about 17:15/);
+  assert.match(await p.text('#heroWhy'), /^Your stop is next · /);
+  await p.js(() => { navigator.geolocation.getCurrentPosition = (ok, no) => setTimeout(() => no({ code: 2 }), 10); });
+  await p.go(2 * MIN);
+  assert.match(await p.text('#heroWhy'), /estimated, no GPS signal/);
+  assert.match(await p.hero(), /\| 6min \| Get off at Bristol Parkway, about 17:15/);
+});

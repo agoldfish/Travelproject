@@ -4,21 +4,25 @@
   'use strict';
 
   const API = 'https://api.transitous.org/api/v1';
-  const BRISTOL = { lat: 51.4545, lon: -2.5879 }; // search bias before home is set
+  // Another version of the app (e.g. alex/) sets window.HOME_EDITION before this file loads:
+  // { id, centre: { lat, lon }, learnt: false }. Each keeps its own settings, as all versions share one site's storage.
+  const EDITION = window.HOME_EDITION || {};
+  const CENTRE = EDITION.centre || { lat: 51.4545, lon: -2.5879 }; // where to search first until home is set (Bristol)
+  const KEYS = EDITION.id ? `hometime-${EDITION.id}` : 'hometime';
   const REFRESH_MS = 60_000;
   const LIVE_MS = 20_000;
   // Your Cloudflare Worker address (see worker/README.md), e.g. 'https://hometime-bods.you.workers.dev'.
   // Leave empty to turn live bus tracking off. Opening the app once with ?proxy=URL also works.
   const BODS_PROXY = 'https://travelproject.fpgwyz676j.workers.dev';
-  const PROXY_KEY = 'hometime.proxy';
-  const ALERT_PREF_KEY = 'hometime.alerts';
-  const ALERTED_KEY = 'hometime.alerted';
-  const WATCH_KEY = 'hometime.watch';
-  const PUSH_SYNC_KEY = 'hometime.pushSync';
-  const RIDE_KEY = 'hometime.riding';
-  const SPREAD_CACHE_KEY = 'hometime.spread';
-  const STORE_KEY = 'hometime.from';
-  const HOME_KEY = 'hometime.home';
+  const PROXY_KEY = `${KEYS}.proxy`;
+  const ALERT_PREF_KEY = `${KEYS}.alerts`;
+  const ALERTED_KEY = `${KEYS}.alerted`;
+  const WATCH_KEY = `${KEYS}.watch`;
+  const PUSH_SYNC_KEY = `${KEYS}.pushSync`;
+  const RIDE_KEY = `${KEYS}.riding`;
+  const SPREAD_CACHE_KEY = `${KEYS}.spread`;
+  const STORE_KEY = `${KEYS}.from`;
+  const HOME_KEY = `${KEYS}.home`;
 
   const RAIL = new Set(['RAIL', 'REGIONAL_RAIL', 'REGIONAL_FAST_RAIL', 'LONG_DISTANCE', 'HIGHSPEED_RAIL', 'NIGHT_RAIL', 'SUBURBAN', 'METRO', 'SUBWAY']);
   const MODE = {
@@ -206,7 +210,7 @@
     suggestTimer = setTimeout(async () => {
       suggestCtl?.abort(); suggestCtl = new AbortController();
       try {
-        const list = await getJSON(`${API}/geocode?text=${encodeURIComponent(q)}&place=${(HOME || state.from || BRISTOL).lat},${(HOME || state.from || BRISTOL).lon}&placeBias=4`, suggestCtl.signal);
+        const list = await getJSON(`${API}/geocode?text=${encodeURIComponent(q)}&place=${(HOME || state.from || CENTRE).lat},${(HOME || state.from || CENTRE).lon}&placeBias=4`, suggestCtl.signal);
         const gb = list.filter((x) => x.country === 'GB' || !x.country).slice(0, 6);
         $('suggestions').innerHTML = gb.map((x, i) => {
           const area = (x.areas || []).filter((a) => a.adminLevel >= 6 && a.adminLevel <= 10).map((a) => a.name).slice(0, 2).join(', ');
@@ -945,7 +949,7 @@
   }
 
   function paintSky() {
-    const sun = sunAt(Date.now(), state.from || HOME || BRISTOL);
+    const sun = sunAt(Date.now(), state.from || HOME || CENTRE);
     const sky = $('sky');
     sky.classList.remove('night', 'dawn', 'day', 'dusk');
     sky.classList.add(sun.up < -6 ? 'night' : sun.up > 5 ? 'day' : sun.rising ? 'dawn' : 'dusk');
@@ -957,7 +961,7 @@
   function drawMap(it, keepView = false) {
     if (!window.L) return;
     if (!map) {
-      map = L.map('map', { zoomControl: false, attributionControl: false }).setView([BRISTOL.lat, BRISTOL.lon], 11);
+      map = L.map('map', { zoomControl: false, attributionControl: false }).setView([CENTRE.lat, CENTRE.lon], 11);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
       layer = L.layerGroup().addTo(map);
     }
@@ -1150,7 +1154,7 @@
   const learnt = () => (spreads ||= readJSON(SPREAD_CACHE_KEY, {}) || {});
   const spreadModel = (l) => learnt()[spreadLine(l)]?.model || null;
   async function learnSpreads() {
-    if (!proxyUrl) return;
+    if (!proxyUrl || EDITION.learnt === false) return;
     const now = Date.now(), lines = new Set(withRide().flatMap((it) => it.legs).map(spreadLine));
     const due = [...lines].filter((x) => /^[A-Z0-9]{1,8}$/.test(x) && !(now - learnt()[x]?.at < 24 * 3600e3));
     if (!due.length) return;
@@ -1931,7 +1935,9 @@
     }
 
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
+      // An edition has its own copy of the worker, so its alerts open it and its saved files are its own.
+      const own = EDITION.id && [`../sw.js?edition=${EDITION.id}`, { scope: './' }];
+      navigator.serviceWorker.register(...(own || ['sw.js'])).catch(() => {});
     }
   }
 

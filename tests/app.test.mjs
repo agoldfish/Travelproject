@@ -432,3 +432,12 @@ onPhone('the sky follows the real sun', async (open) => {
     assert.equal(await p.js(() => document.getElementById('sky').className), `sky ${want}`, `${h}:${m}`);
   }
 });
+
+onPhone("Alex's version starts in Brighton and keeps its own home, apart from the main version's", async (open) => {
+  const a = new Run('A', T - 5 * MIN);
+  const p = await open({ runs: [a], plan: () => [fromStop(a)], spread: () => ({}) }, { page: 'alex/index.html', storage: { 'hometime.home': { lat: 51.5, lon: -2.6, name: 'Main home' } } });
+  assert.equal(await p.text('h1'), 'Home Time Alex’s version');
+  assert.deepEqual(await p.js(() => [HOME_EDITION.centre.lat, JSON.parse(localStorage['hometime.home']).name, JSON.parse(localStorage['hometime-alex.home']).name]), [50.8229, 'Main home', 'Home']);
+  assert.equal(p.sim.spreads.length, 0, "never uses timings learnt from Bristol's buses");
+  assert.match(await p.hero(), /Stop 10/);
+});

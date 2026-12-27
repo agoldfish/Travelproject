@@ -441,3 +441,27 @@ onPhone("Alex's version starts in Brighton and keeps its own home, apart from th
   assert.equal(p.sim.spreads.length, 0, "never uses timings learnt from Bristol's buses");
   assert.match(await p.hero(), /Stop 10/);
 });
+
+onPhone('an extra change has to save ten minutes, or the simpler journey is the one shown', async (open) => {
+  // The 1 then the 3 comes first. The direct 2 comes 4 minutes later.
+  const world = (later, { due = 9, delay = 0 } = {}) => {
+    const a = new Run('A', T - 5 * MIN, { line: '1' }), c = new Run('C', T, { line: '3' }), d = new Run('D', T + (due - 10) * MIN, { line: '2', delay });
+    const J = (home, ...legs) => journey(...legs, walk(Date.parse(legs.at(-1).endTime), T + home * MIN, END));
+    return { runs: [a, c, d], plan: plannerWith(J(40, a.leg(10, 15), walk(T + 10 * MIN, T + 14 * MIN, { name: 'Stop 16' }), c.leg(16, 26)), J(40 + later, d.leg(10, 25))) };
+  };
+  const p = await open(world(8));
+  await p.go(MIN);
+  assert.match(await p.hero(), /\| 2 · .* \| Home by 17:48$/);
+  assert.doesNotMatch(await p.text('#journeys'), /1 change|Stop 16/);
+  await p.until(T + 11 * MIN); // the 2 has gone
+  assert.doesNotMatch(await p.hero(), /\| 2 · /);
+
+  const q = await open(world(14)); // here the change saves 14 minutes
+  await q.go(MIN);
+  assert.match(await q.hero(), /\| 1 · .* \| Home by 17:40/);
+
+  // The direct bus is on its way but 7 minutes late, which makes it 15 minutes slower: the change is worth it after all.
+  const r = await open(world(8, { due: 2, delay: 7 }));
+  await r.go(MIN);
+  assert.match(await r.text('#journeys'), /Stop 16|1 change/);
+});

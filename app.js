@@ -324,8 +324,33 @@
     return state.all
       .filter((it) => +new Date(it.endTime) + Math.max(0, shiftOf(it)) > now)
       .filter(inFilter)
+      .filter(worthIt)
       .slice(0, 6);
   }
+
+  /*
+   * The owner would rather wait a few minutes than change more often. So a journey is left out when one with fewer
+   * changes, that you can still catch, gets you home less than CHANGE_WORTH_MS later for each change saved. That one
+   * may also leave earlier, by up to as much. Goes by live times, with some slack so journeys don't come and go.
+   */
+  const CHANGE_WORTH_MS = 10 * 60e3, CHANGE_SLACK_MS = 2 * 60e3;
+  const changesIn = (it) => it.transfers ?? Math.max(0, it.legs.filter((l) => isTransit(l.mode)).length - 1);
+  const fiddly = new Set(); // itKeys being left out
+  function worthIt(it, _, list) {
+    const key = itKey(it), end = outlook(it).end, now = Date.now(), n = changesIn(it);
+    // Never the one you're on, tapped open or asked to be told about.
+    const mine = key === state.pick || watched.has(key) || (ridingNow && itKey(ridingNow.it) === key);
+    const out = n > 0 && !mine && !!end && list.some((b) => {
+      const saved = n - changesIn(b);
+      if (saved <= 0 || busGone(b) || plainLeave(b) < now - 60e3) return false;
+      const o = outlook(b), most = saved * CHANGE_WORTH_MS + (fiddly.has(key) ? CHANGE_SLACK_MS : 0);
+      return !!o.end && !o.missed && o.end - end < most && plainLeave(it) - plainLeave(b) < most;
+    });
+    if (out) fiddly.add(key); else fiddly.delete(key);
+    return !out;
+  }
+  /** The journeys left out: their buses are still followed, in case you get on one. */
+  const leftOut = () => state.all.filter((it) => fiddly.has(itKey(it)) && inFilter(it) && +new Date(it.endTime) > Date.now());
 
   /** The journeys on screen: the one you're on (if any), then the ones you could take. */
   function listed() {
@@ -743,7 +768,7 @@
    */
   function stopAdvice(list, here = departuresHere(list)) {
     if (!TIMELINE || !here.length) return { main: here[0], text: '' };
-    const now = Date.now(), others = [...list, ...state.slower];
+    const now = Date.now(), others = [...new Set([...list, ...leftOut(), ...state.slower])]; // any of these is another way home
     const slow = departuresHere(state.slower).filter((x) => !here.some((y) => y.l.tripId === x.l.tripId));
     const all = [...here, ...slow].sort((x, y) => x.a.t - y.a.t);
     const options = all.map((x) => ({
@@ -1137,7 +1162,7 @@
       try {
         const r = await getJSON(`${API}/plan?fromPlace=${s.lat},${s.lon}&toPlace=${HOME.lat},${HOME.lon}&time=${encodeURIComponent(new Date(missed.arrive).toISOString())}&numItineraries=4&maxPreTransitTime=1500&maxPostTransitTime=1500${hasRail(it) ? '' : '&transitModes=BUS,COACH'}`, undefined, 15000);
         const options = [...(r.itineraries || []), ...(r.direct || [])].filter((x) => +new Date(x.startTime) >= missed.arrive - 60e3 && !x.legs.some((l) => l.cancelled || l.tripId === missed.leg.tripId));
-        entry.options = options.sort((a, b) => new Date(a.endTime) - new Date(b.endTime));
+        entry.options = options.sort((a, b) => (new Date(a.endTime) - new Date(b.endTime)) + (changesIn(a) - changesIn(b)) * CHANGE_WORTH_MS); // see worthIt
         entry.busy = false;
       } catch { onward.delete(key); /* planner trouble: still looking, ask again next time round */ }
     }));
@@ -1195,7 +1220,7 @@
       const now = Date.now();
       const legs = [];
       const seen = new Set();
-      for (const it of withRide()) {
+      for (const it of [...withRide(), ...leftOut()]) {
         for (const l of it.legs) {
           if (!isBusLeg(l) || seen.has(liveKey(l))) continue;
           const dep = +new Date(l.from.scheduledDeparture || l.startTime);
@@ -1513,7 +1538,7 @@
         if (on || !(due || gone) || now - at > BOARDING_MS) waitingAt = null;
       }
     }
-    const here = ridingNow?.seen ? [] : departuresHere(list);
+    const here = ridingNow?.seen ? [] : departuresHere([...list, ...leftOut()]);
     if (here.length) {
       // As your bus pulls away, GPS can still say "at the stop" for a bit. Don't take that as waiting for the
       // next one until two minutes have gone by.

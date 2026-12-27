@@ -84,6 +84,10 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
     buses on 8 routes had one run that day and fitted its times. Numbers mean different runs on different days, and a new timetable
     came with nearly every date over New Year, so it needs refreshing daily. Too big for the Worker to unpack itself.
 
+## Fewer changes (owner's request, 27 Dec 2026)
+- The owner would rather wait a few minutes for a simpler journey. `worthIt` in `app.js` leaves out a journey if one with fewer changes
+  gets home less than 10 min later per change saved (`CHANGE_WORTH_MS`). The next way home after a missed connection is picked the same way.
+
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,
   fake the proxy with `page.route`, and fake geolocation in the context. Use made-up or public places for

@@ -379,3 +379,26 @@ test('a wobbling delay does not keep sending alerts', () => {
   assert.deepEqual(count([3, 0, 6, 0, 6]), ['late', 'recovered', 'late']); // properly late again is still news
   assert.deepEqual(count([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]), ['late', 'later', 'later', 'later', 'later']);
 });
+
+test('on board, your own position gives the next stop, stops to go, distance and time', () => {
+  const t0 = Date.parse('2026-12-02T17:00:00Z'), iso = (m) => new Date(t0 + m * 60e3).toISOString();
+  const stop = (i) => ({ name: `S${i}`, stopId: `s${i}`, lat: 51.45 + i * 0.009, lon: -2.58, scheduledDeparture: iso(i * 2), scheduledArrival: iso(i * 2) }); // 1 km and 2 min apart
+  const p = L.rideProfile({ from: stop(0), intermediateStops: [1, 2, 3, 4].map(stop), to: stop(5) });
+  const at = (i, m, more = {}) => ({ lat: 51.45 + i * 0.009, lon: -2.5801, accuracy: 10, at: t0 + m * 60e3, ...more });
+  // Half way from S1 to S2, 4 minutes late.
+  const a = L.followRide(p, at(1.5, 7), null, t0 + 7 * 60e3);
+  assert.deepEqual([a.stopsAway, a.ahead.map((x) => x.name), a.strip.near, a.strip.count], [4, ['S2', 'S3', 'S4', 'S5'], 'S1', 6]);
+  assert.ok(Math.abs(a.late - 4 * 60e3) < 5e3 && Math.abs(a.toGoM - 3500) < 30 && Math.abs(a.frac - 0.3) < 0.01 && !a.est);
+  // GPS wobbles back a little: you don't.
+  assert.equal(L.followRide(p, at(1.45, 7.1), a, t0 + 7.1 * 60e3).along, a.along);
+  // A tunnel: carries on at the timetable's pace, says so, never claims to have arrived, and gives up after 5 minutes.
+  const b = L.followRide(p, at(1.5, 7), a, t0 + 9 * 60e3);
+  assert.ok(b.est && b.stopsAway === 3 && Math.abs(b.eta - a.eta) < 5e3);
+  const c = L.followRide(p, null, b, t0 + 11 * 60e3);
+  assert.ok(Math.abs(c.eta - a.eta) < 5e3, 'estimates do not add up on each other');
+  assert.equal(L.followRide(p, null, c, t0 + 13 * 60e3), null);
+  // Off the route: not on this one. There: the arrival time then stays put.
+  assert.equal(L.followRide(p, at(2, 8, { lon: -2.57 }), a, t0 + 8 * 60e3), null);
+  const d = L.followRide(p, at(5, 14), a, t0 + 14 * 60e3), e = L.followRide(p, at(5, 15), d, t0 + 15 * 60e3);
+  assert.ok(d.arrivedAt && d.stopsAway === 0 && e.eta === d.eta);
+});

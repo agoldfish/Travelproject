@@ -1,12 +1,12 @@
 // Saves the app's files so it opens instantly; journey data always comes from the network.
 // Phones get changed files only when VERSION changes. Bump it, and update the fingerprint (a test fails, and says what to put, if you forget).
-const VERSION = '30'; // bump this
+const VERSION = '32'; // bump this
 // Alex's version (alex/) registers this same file as sw.js?edition=alex, and keeps its own saved copy.
 const EDITION = /[?&]edition=(\w+)/.exec(location.search || '')?.[1];
 const PREFIX = EDITION ? `hometime-${EDITION}-v` : 'hometime-v';
 const CACHE = PREFIX + VERSION;
 const PAGE = EDITION ? `${EDITION}/` : './'; // what an alert opens
-// files: bc6de2e37f85
+// files: 760964cf4db7
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'live.js', 'odds.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png',
   'compact/', 'compact/index.html', 'compact/compact.css', 'compact/compact.js', 'compact/manifest.webmanifest',
   'alex/', 'alex/index.html', 'alex/edition.js', 'alex/manifest.webmanifest'];
@@ -39,12 +39,21 @@ self.addEventListener('notificationclick', (e) => {
 self.addEventListener('push', (e) => {
   let m;
   try { m = e.data.json(); } catch { m = { title: 'Home Time', body: e.data ? e.data.text() : '' }; }
-  e.waitUntil(self.registration.showNotification(m.title || 'Home Time', {
+  e.waitUntil(show(m));
+});
+// "Get off soon" comes several times, so the phone keeps buzzing. Each one takes the last one's place: the old one is
+// closed first, as some phones stay quiet when a notification is only updated.
+const BUZZ = [700, 150, 700, 150, 700, 150, 700];
+async function show(m) {
+  const off = m.type === 'alight';
+  if (m.again && m.tag) { try { (await self.registration.getNotifications({ tag: m.tag })).forEach((n) => n.close()); } catch { /* show it anyway */ } }
+  await self.registration.showNotification(m.title || 'Home Time', {
     body: m.body || '',
     tag: m.tag,
-    renotify: true,
+    renotify: !!m.tag,
     icon: 'icons/icon-192.png',
     badge: 'icons/icon-192.png',
     data: m,
-  }));
-});
+    ...(off ? { vibrate: BUZZ, requireInteraction: true } : {}),
+  });
+}

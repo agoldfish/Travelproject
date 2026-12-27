@@ -32,7 +32,8 @@ function worker(network, store = new Map(), search = '') {
   vm.runInNewContext(`${code}; self.SHELL = SHELL; self.CACHE = CACHE;`, ctx);
   const event = (name) => { let p; on[name]({ waitUntil: (x) => { p = x; } }); return p; };
   const get = (path) => { let p; on.fetch({ request: { url: SITE + path, method: 'GET' }, respondWith: (x) => { p = x; } }); return p.then((r) => r.text()); };
-  return { event, get, store, self };
+  const push = (m) => { let p; on.push({ data: { json: () => m }, waitUntil: (x) => { p = x; } }); return p; };
+  return { event, get, push, store, self };
 }
 const answer = (text, status = 200) => async () => new Response(text, { status });
 
@@ -76,4 +77,12 @@ test('VERSION is bumped when a saved file changes (phones keep the old one other
   for (const f of worker(answer('')).self.SHELL) if (!f.endsWith('/')) hash.update(fs.readFileSync(new URL(f, ROOT))); // ./ and compact/ are the index pages again
   const now = hash.digest('hex').slice(0, 12);
   assert.equal(/^\/\/ files: (\w+)/m.exec(code)?.[1], now, `a file changed: bump VERSION in sw.js and set the files line to ${now}`);
+});
+
+test('"Get off soon" buzzes hard each time it comes, taking the place of the last; other alerts do not', async () => {
+  const w = worker(answer('')), shown = [], closed = [];
+  Object.assign(w.self.registration, { showNotification: async (title, o) => shown.push(o), getNotifications: async ({ tag }) => [{ close: () => closed.push(tag) }] });
+  for (const m of [{ title: 'Get off soon', tag: 'a', type: 'alight' }, { title: 'Get off soon', tag: 'a', type: 'alight', again: 1 }, { title: 'Late', tag: 'b', type: 'late' }]) await w.push(m);
+  assert.deepEqual(shown.map((o) => [!!o.vibrate, !!o.requireInteraction, o.renotify]), [[true, true, true], [true, true, true], [false, false, true]]);
+  assert.deepEqual(closed, ['a']);
 });

@@ -341,6 +341,10 @@ main { max-width: 640px; margin: 0 auto; padding: 10px 16px calc(env(safe-area-i
 .strip i.past { background: #fff; }
 .strip i.you { width: 18px; height: 18px; top: 2px; margin-left: -9px; background: #7dffb3; border-width: 3px; }
 .strip b { position: absolute; top: 0; transform: translateX(-50%); background: var(--bus); color: #fff; border-radius: 7px; font-size: .75rem; line-height: 22px; padding: 0 7px; box-shadow: 0 0 0 3px rgba(255, 255, 255, .35); transition: left 1s; white-space: nowrap; }
+/* A long ride: every stop as a tick, so the whole way fits. */
+.strip.many i { width: 4px; height: 10px; margin-left: -2px; border: 0; border-radius: 2px; background: rgba(255, 255, 255, .55); }
+.strip.many i.past { background: #fff; }
+.strip.many i.you { width: 18px; height: 18px; margin-left: -9px; border: 3px solid #fff; border-radius: 50%; background: #7dffb3; }
 .strip .ends { display: flex; justify-content: space-between; gap: 12px; margin-top: 5px; font-size: .7812rem; font-weight: 700; }
 .strip .ends span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strip .ends span:last-child { flex-shrink: 0; }
@@ -360,6 +364,10 @@ main { max-width: 640px; margin: 0 auto; padding: 10px 16px calc(env(safe-area-i
 .steps li:last-child { padding-bottom: 0; }
 .steps li::before { content: ""; grid-column: 2; grid-row: 1; width: 12px; height: 12px; margin-top: 3px; border-radius: 50%; background: var(--card); border: 3px solid var(--c, var(--walk)); z-index: 1; }
 .steps li:not(:last-child)::after { content: ""; position: absolute; left: calc(2.75rem + 13.5px); top: 10px; bottom: -6px; width: 3px; background: var(--c, var(--walk)); }
+.steps .ahead { list-style: none; margin: 3px 0 0; padding: 0; }
+.steps .ahead li { display: block; padding: 1px 0; font-size: inherit; }
+.steps .ahead span { font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+.steps .ahead li::before, .steps .ahead li:not(:last-child)::after { content: none; }
 .steps .at { grid-column: 1; grid-row: 1; text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; }
 .steps .at s { display: block; color: var(--muted); font-weight: 700; font-size: .75rem; }
 .steps .do { grid-column: 3; grid-row: 1; min-width: 0; }

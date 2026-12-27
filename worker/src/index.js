@@ -35,7 +35,7 @@ import { crsFor } from './stations.js';
 import { sendPush, checkVapid } from './webpush.js';
 import { putSpread, getSpread, spreadHealth, SPREAD_KV } from './spread.js';
 
-export const WORKER_VERSION = '2026-12-25d'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-27a'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const TRAIN_CACHE_SECONDS = 30;
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
@@ -96,7 +96,7 @@ export default {
         try { body = JSON.parse(text); } catch { return json({ error: 'bad JSON' }, 400, cors); }
         if (url.pathname === '/push/subscribe') return await subscribeRoute(body, env, cors);
         if (url.pathname === '/push/unsubscribe') return await unsubscribeRoute(body, env, cors);
-        if (url.pathname === '/push/test') return await testRoute(body, env, cors);
+        if (url.pathname === '/push/test') return await testRoute(body, env, cors, ctx);
       }
       return json({ error: 'not found' }, 404, cors);
     } catch (e) {
@@ -105,7 +105,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runAlerts(env));
+    ctx.waitUntil(runAlerts(env).then((r) => repeatAlerts(env, r.repeat)));
   },
 };
 
@@ -297,15 +297,17 @@ async function unsubscribeRoute(body, env, cors) {
   return json({ ok: true }, 200, cors);
 }
 
-async function testRoute(body, env, cors) {
+async function testRoute(body, env, cors, ctx) {
   const subs = await loadSubs(env);
   const sub = body && subs[body.endpoint];
   if (!sub) return json({ error: 'subscribe first' }, 404, cors);
   const keys = await checkVapid(vapid(env));
   if (keys !== 'ok') return json({ error: `push keys problem: ${keys}` }, 500, cors);
+  // Repeats like the real "Get off soon", so you can feel what that's like.
+  const message = { title: 'Home Time alerts are working', body: "This one buzzes a few times, as it will when it's time to get off.", tag: 'test', type: 'alight' };
   let r;
   try {
-    r = await sendPush(sub, { title: 'Home Time alerts are working', body: "You'll get delay alerts here, even with the app closed.", tag: 'test' }, vapid(env), { ttl: 120 });
+    r = await sendPush(sub, message, vapid(env), { ttl: 120 });
   } catch (e) {
     return json({ error: `could not send to the push service: ${String(e && e.message || e).slice(0, 120)}` }, 502, cors);
   }
@@ -314,6 +316,7 @@ async function testRoute(body, env, cors) {
     return json({ error: 'this phone\'s subscription has expired: turn Delay alerts off and on again' }, 410, cors);
   }
   if (!r.ok) return json({ error: `push service refused it (HTTP ${r.status}) ${r.reason}`.trim() }, 502, cors);
+  ctx?.waitUntil?.(repeatAlerts(env, [{ sub, message }]));
   return json({ ok: true }, 200, cors);
 }
 
@@ -337,7 +340,7 @@ const fmt = (t) => clock.format(new Date(t));
 
 /** Check every watched bus and push alerts. Returns a summary (used by tests and logs). */
 export async function runAlerts(env, now = Date.now()) {
-  const summary = { subs: 0, tracked: 0, requests: 0, pushed: 0, removed: 0, saved: false };
+  const summary = { subs: 0, tracked: 0, requests: 0, pushed: 0, removed: 0, saved: false, repeat: [] };
   if (!pushReady(env) || !env.BODS_API_KEY) return summary;
   const subs = await loadSubs(env);
   const state = (await env.SUBS.get(STATE_KEY, 'json')) || {};
@@ -503,6 +506,7 @@ export async function runAlerts(env, now = Date.now()) {
       const r = await sendPush(sub, p.message, vapid(env), { ttl: 600, topic: `${p.message.type}${p.message.tag}` });
       retry = !r.ok && (r.status >= 500 || r.status === 429);
       if (r.ok) summary.pushed++;
+      if (r.ok && p.message.type === 'alight') summary.repeat.push({ sub, message: p.message });
       if (r.gone) { delete subs[p.endpoint]; delete state[p.endpoint]; gone.push(p.endpoint); summary.removed++; after = true; }
     } catch (e) {
       if (e?.name === 'TimeoutError') retry = false; // it may well have arrived, so don't risk sending it twice
@@ -518,6 +522,22 @@ export async function runAlerts(env, now = Date.now()) {
   }
   if (after) { await env.SUBS.put(STATE_KEY, JSON.stringify(state)); summary.saved = true; }
   return summary;
+}
+
+const REPEATS = 3, REPEAT_GAP_MS = 4000;
+/**
+ * Send these again a few times, seconds apart, so the phone keeps buzzing: an iPhone web app can't vibrate by itself.
+ * Nothing is saved: these are extras, and one that fails is dropped. Out of date after 30 s.
+ */
+export async function repeatAlerts(env, list, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  const going = new Set(list || []);
+  for (let again = 1; again <= REPEATS && going.size; again++) {
+    await wait(REPEAT_GAP_MS);
+    await Promise.all([...going].map(async (x) => {
+      const r = await sendPush(x.sub, { ...x.message, again }, vapid(env), { ttl: 30, topic: `${x.message.type}${x.message.tag}` }).catch(() => null);
+      if (!r?.ok) going.delete(x);
+    }));
+  }
 }
 
 /** "Get off soon" is remembered per bus or train and the stop you get off at. */

@@ -88,6 +88,11 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - The owner would rather wait a few minutes for a simpler journey. `worthIt` in `app.js` leaves out a journey if one with fewer changes
   gets home less than 10 min later per change saved (`CHANGE_WORTH_MS`). The next way home after a missed connection is picked the same way.
 
+## Getting off (owner's request, 27 Dec 2026)
+- "Get off soon" must buzz hard and repeatedly. In the app, `buzzUntilSeen` vibrates until you touch the screen (1 min at most).
+  iPhones have no vibration for web pages, so the Worker sends the alert again 3 times, 4 s apart (`repeatAlerts`, nothing saved),
+  and `sw.js` closes the last one first. "Send a test alert" repeats the same way. iOS decides how strong each buzz is.
+
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,
   fake the proxy with `page.route`, and fake geolocation in the context. Use made-up or public places for

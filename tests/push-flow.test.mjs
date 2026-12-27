@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import worker, { runAlerts } from '../worker/src/index.js';
+import worker, { runAlerts, repeatAlerts } from '../worker/src/index.js';
 import { generateVapidKeys } from '../worker/src/webpush.js';
 import { fakeSubscription, decrypt } from './helpers/push-fakes.mjs';
 const require = createRequire(import.meta.url);
@@ -266,4 +266,20 @@ test('lock-screen notifications have no emoji', () => {
   assert.ok(everyPush.length >= 8, `checked ${everyPush.length} notifications`);
   const offending = everyPush.map((p) => p.message.title + ' ' + p.message.body).filter((t) => emoji.test(t));
   assert.deepEqual(offending, []);
+});
+
+test('"Get off soon" is sent three more times, seconds apart, and stops if the phone cannot be reached', async () => {
+  const waits = [], message = { title: 'Get off soon: Stop 20', body: 'x', tag: 'a#off', type: 'alight' };
+  const wait = async (ms) => { waits.push(ms); };
+  pushStatus = 201; pushed.length = 0;
+  await repeatAlerts(env, [{ sub: phone.sub, message }], wait);
+  assert.deepEqual(pushed.map((p) => p.message), [1, 2, 3].map((again) => ({ ...message, again })));
+  assert.deepEqual(waits, [4000, 4000, 4000]);
+  assert.ok(pushed.every((p) => p.headers.TTL === '30'));
+  pushStatus = 500; pushed.length = 0;
+  await repeatAlerts(env, [{ sub: phone.sub, message }], wait);
+  assert.equal(pushed.length, 1);
+  pushStatus = 201; pushed.length = 0;
+  await repeatAlerts(env, [], wait);
+  assert.equal(pushed.length, 0);
 });

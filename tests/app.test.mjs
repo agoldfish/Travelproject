@@ -465,3 +465,27 @@ onPhone('an extra change has to save ten minutes, or the simpler journey is the 
   await r.go(MIN);
   assert.match(await r.text('#journeys'), /Stop 16|1 change/);
 });
+
+onPhone('time to get off: a strong vibration, over and over, until you touch the screen or a minute has gone', async (open) => {
+  const a = new Run('A', T - 5 * MIN), b = new Run('B', T + 15 * MIN);
+  const ride = async () => {
+    const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a), fromStop(b)) });
+    await p.js(() => { window.__buzz = []; navigator.vibrate = (x) => { window.__buzz.push(x); return true; }; });
+    await board(p, a);
+    for (let i = 0; i < 80 && !(await p.banners()).some((x) => /Get off soon/.test(x)); i++) await p.ride(a, 10e3);
+    assert.ok((await p.banners()).some((x) => /Get off soon/.test(x)));
+    return p;
+  };
+  const strong = (p) => p.js(() => window.__buzz.filter((x) => Array.isArray(x) && x[0] >= 700).length);
+  const p = await ride();
+  await p.ride(a, 20e3);
+  const n = await strong(p);
+  assert.ok(n >= 5, `${n} times`);
+  await p.js(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+  await p.ride(a, 20e3);
+  assert.equal(await strong(p), n, 'stopped by a touch');
+  const q = await ride();
+  await q.ride(a, 90e3);
+  const m = await strong(q);
+  assert.ok(m >= 14 && m <= 19, `${m} times in a minute`);
+});

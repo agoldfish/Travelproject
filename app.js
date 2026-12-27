@@ -1669,10 +1669,29 @@
         showBanner('alight', m.icon, m.title, m.body);
         if (!serverSends(l)) notify(m.title, m.body, key); // notifications are plain text: no emoji
         if (alertPrefs.sound) chime('leave');
-        try { navigator.vibrate?.([300, 150, 300]); } catch { /* ignore */ }
+        buzzUntilSeen(now);
       }
     }
   }
+
+  /**
+   * Get off: a strong vibration, over and over until you touch the screen, but not for more than a minute.
+   * iPhones ignore this on web pages (there the Worker sends the alert several times); the iPhone app passes it on.
+   */
+  const BUZZ = [700, 150, 700, 150, 700], BUZZ_EVERY_MS = 3500, BUZZ_FOR_MS = 60e3;
+  let buzzing = null;
+  function stopBuzz() {
+    if (!buzzing) return;
+    clearInterval(buzzing); buzzing = null;
+    try { navigator.vibrate?.(0); } catch { /* ignore */ }
+  }
+  function buzzUntilSeen(since) {
+    stopBuzz();
+    const buzz = () => { try { navigator.vibrate?.(BUZZ); } catch { /* ignore */ } };
+    buzz();
+    buzzing = setInterval(() => { if (Date.now() - since >= BUZZ_FOR_MS) stopBuzz(); else buzz(); }, BUZZ_EVERY_MS);
+  }
+  for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, stopBuzz, true);
 
   function fireAlert(type, l, cur, it, list) {
     const name = `${legName(l)} ${modeInfo(l.mode).label.toLowerCase()}`;

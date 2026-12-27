@@ -79,6 +79,10 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   send `OriginAimedDepartureTime`, so match exactly. **Brighton & Hove Buses (`BHBC`) sends no start time**, and its journey
   numbers (outbound even, inbound odd, in time order) aren't in the BODS timetable (`vj_158`), so its buses are only ever
   `'guess'`: live position and arrival, but no delay alerts and no "get off soon" from the live bus.
+  - The way to match them exactly (not built yet): the operator's TransXChange has `TicketMachine/JourneyCode` = BODS `journeyRef`, with
+    `DepartureTime`. https://data.discoverpassenger.com/operator/brightonhove (`/dataset/current/download/txc`, 9 MB, no key). All 64
+    buses on 8 routes had one run that day and fitted its times. Numbers mean different runs on different days, and a new timetable
+    came with nearly every date over New Year, so it needs refreshing daily. Too big for the Worker to unpack itself.
 
 ## Testing tips
 - Playwright with Chromium is preinstalled. Load `file:///…/index.html?home=LAT,LON&proxy=https://proxy.test`,

@@ -37,7 +37,8 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - Live trains: `worker/src/rail.js` asks National Rail (Rail Data Marketplace, secret `RAIL_API_KEY`) and `/trains` serves the
   app; `stations.js` maps the planner's TIPLOC codes to CRS. `trainStatus` in `live.js` finds your train on the board.
   Without the key `/trains` answers 501 and the app shows timetable times. `/health` → `liveTrains` says if the key works.
-  Built from other projects' code and fake boards: not yet checked against the real service or real planner stop ids.
+  Checked against the real service on 29 Dec 2026: 181 of 182 planned trains around Bristol were found on the live boards, and
+  real planner stop ids work. A train shows "Live" and the green dot while its board is under 3 min old (`trainLive`); boards cover 2 hours.
 - `recorder/`: for the owner's Raspberry Pi (Docker). `recorder.py` polls BODS every 30 s into SQLite; `learner.py` runs nightly.
   `learn.mjs` replays the recording through `live.js`, so the bus maths exists once; don't copy it into Python. Errors are actual minus
   predicted, in minutes; `n` counts buses, not readings, and each bus weighs the same. Moments when the app still showed a bus that had

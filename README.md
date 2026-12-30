@@ -45,7 +45,8 @@ open journey planner that uses UK bus open data and National Rail timetables. A 
 
 A slimmer layout lives at `https://agoldfish.github.io/Travelproject/compact/`. It has no map, a smaller countdown,
 and the details only for the journey you tap. From/To, the Best/Bus/Train filter, alerts and credits are in an
-**Options** menu at the bottom of the page. It uses the same code and the same saved home as the main app, so you
+**Options** menu at the bottom of the page. The white **Compact view** button at the top of the main app opens it, and
+**Full view** goes back. It uses the same code and the same saved home as the main app, so you
 can add either one (or both) to your home screen.
 
 ## "Hey Siri, get me home" Shortcut

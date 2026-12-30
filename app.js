@@ -11,6 +11,7 @@
   const KEYS = EDITION.id ? `hometime-${EDITION.id}` : 'hometime';
   const REFRESH_MS = 60_000;
   const LIVE_MS = 20_000;
+  const COUNT_MS = 5 * 60_000;
   // Your Cloudflare Worker address (see worker/README.md), e.g. 'https://hometime-bods.you.workers.dev'.
   // Leave empty to turn live bus tracking off. Opening the app once with ?proxy=URL also works.
   const BODS_PROXY = 'https://travelproject.fpgwyz676j.workers.dev';
@@ -113,9 +114,23 @@
   async function getJSON(url, signal, timeoutMs = 0) {
     // A request that hangs (weak signal, phone waking up) would otherwise stall live updates forever.
     if (timeoutMs && AbortSignal.timeout) signal = signal && AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : signal || AbortSignal.timeout(timeoutMs);
+    countCall(url);
     const r = await fetch(url, { signal });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
+  }
+
+  /* How many calls go straight to the planner and the place finder, whose free services ask apps to go easy. Only the
+   * numbers are sent to the Worker, which adds up everyone's (see worker/src/usage.js): no places, no phone, no name. */
+  let calls = {};
+  function countCall(url) {
+    const kind = url.startsWith(`${API}/`) ? /^\w+/.exec(url.slice(API.length + 1))?.[0] : url.startsWith('https://nominatim.') ? 'place' : null;
+    if (kind) calls[kind] = (calls[kind] || 0) + 1;
+  }
+  function sendCalls() {
+    if (!proxyUrl || !Object.keys(calls).length) return;
+    // As plain text it needs no permission check first, and a beacon still goes if the app is being closed.
+    try { if (navigator.sendBeacon?.(`${proxyBase()}/count`, JSON.stringify(calls))) calls = {}; } catch { /* try again next time */ }
   }
 
   /* ---------------- location ---------------- */
@@ -2065,6 +2080,8 @@
       state.filter = t.dataset.filter; state.selected = 0; state.pick = null; render();
     }));
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { fitText(); paintSky(); state.from?.source === 'gps' ? startFromGps() : refresh(); } });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) sendCalls(); });
+    setInterval(sendCalls, COUNT_MS);
     setInterval(tick, 1000);
     setInterval(() => { paintSky(); if (!document.hidden || alertPrefs.on) refresh(true); }, REFRESH_MS);
     setupAlertControls();

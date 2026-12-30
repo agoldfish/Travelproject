@@ -18,5 +18,14 @@ VAPID_PUBLIC_KEY = "BBsop9RgSg6RGEdcgGgKF-Dm6fzWNEJUTMBAyCz3dB0aogl0LPrJ7uYfqt7E
 [[kv_namespaces]]
 binding = "SUBS"
 
+# Counts calls to other services per day (worker/src/usage.js), shown at /usage.
+[[durable_objects.bindings]]
+name = "USAGE"
+class_name = "UsageCounter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UsageCounter"]
+
 [triggers]
 crons = ["* * * * *"]

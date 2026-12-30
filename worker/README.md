@@ -58,7 +58,7 @@ every-minute timer. Every merge to `main` updates the Worker.
    there still needs adding. Values are never shown.
 
 **Without the GitHub link:** you can create a plain Worker and paste in `worker/dist/hometime-worker.js`
-instead. In that case you add the KV binding `SUBS`, the cron trigger `* * * * *` and `ALLOWED_ORIGINS` yourself.
+instead. In that case you add the KV binding `SUBS`, the Durable Object binding `ALERT_MEMORY` (class `AlertMemory`; without it alerts work but may repeat), the cron trigger `* * * * *` and `ALLOWED_ORIGINS` yourself.
 **Don't do both.** A Worker linked to the repo replaces pasted code on the next merge.
 
 ## 4. Tell the app where the Worker is

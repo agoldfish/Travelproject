@@ -27,5 +27,14 @@ class_name = "UsageCounter"
 tag = "v1"
 new_sqlite_classes = ["UsageCounter"]
 
+# What the timer has already alerted about. KV can be a minute out of date, which made alerts repeat; this can't.
+[[durable_objects.bindings]]
+name = "ALERT_MEMORY"
+class_name = "AlertMemory"
+
+[[migrations]]
+tag = "v2" # v1 is already deployed: never change it, add a new tag
+new_sqlite_classes = ["AlertMemory"]
+
 [triggers]
 crons = ["* * * * *"]

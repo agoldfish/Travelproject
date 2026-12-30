@@ -293,6 +293,20 @@ onPhone('a bus soon after: nothing extra to say, and the plain view has the reas
   assert.equal(await q.text('#heroWhy'), "Miss it and you're home 30 min later, so this leaves 5 min in hand");
 });
 
+onPhone('the switch to the compact view is in the header, on screen at any text size', async (open) => {
+  const p = await open({ runs: [], plan: () => [] });
+  for (const size of [16, 23, 32]) {
+    await p.js(`document.documentElement.style.fontSize = '${size}px'`);
+    const [seen, reaches] = await p.js(() => {
+      const fits = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom < 200; };
+      const r = document.querySelector('.view-switch').getBoundingClientRect();
+      return [fits('.view-switch') && fits('#refreshBtn'), document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest('a')?.getAttribute('href')];
+    });
+    assert.ok(seen, `at ${size}px`);
+    assert.equal(reaches, 'compact/');
+  }
+});
+
 onPhone('the leave time does not wobble later by less than a minute', async (open) => {
   const a = new Run('A', T + 5 * MIN), b = new Run('B', T + 35 * MIN);
   a.t0 = T - 2 * MIN; // on its way: due 17:08

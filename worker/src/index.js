@@ -25,6 +25,7 @@
  *   VAPID_PRIVATE_KEY  Secret  }
  *   VAPID_SUBJECT      Text    mailto: address push services can contact about this server
  *   SUBS               KV namespace binding (stores push subscriptions)
+ *   ALERT_MEMORY       Durable Object binding, class AlertMemory (what's been alerted, see memory.js)
  *   Cron trigger       * * * * *
  */
 import HomeLive from '../../live.js';
@@ -33,9 +34,11 @@ import { fetchVehicles } from './siri.js';
 import { fetchTrains, checkRail } from './rail.js';
 import { crsFor } from './stations.js';
 import { sendPush, checkVapid } from './webpush.js';
+import { openMemory } from './memory.js';
 import { putSpread, getSpread, spreadHealth, SPREAD_KV } from './spread.js';
+export { AlertMemory } from './memory.js'; // Cloudflare finds the Durable Object by this name
 
-export const WORKER_VERSION = '2026-12-27a'; // bump when the Worker changes, so /health shows which copy is running
+export const WORKER_VERSION = '2026-12-30a'; // bump when the Worker changes, so /health shows which copy is running
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const TRAIN_CACHE_SECONDS = 30;
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
@@ -43,7 +46,7 @@ const MAX_SPAN_DEG = 0.6;  // biggest box we accept (~40 km), keeps responses sm
 // Documents with one writer each, so the timer can never overwrite a watch list the phone has just sent.
 // (A third, 'spread', is written only by PUT /spread: see spread.js.)
 const SUBS_KEY = 'subs';         // written when a phone subscribes: { endpoint: { keys, min, legs, ... } }
-const STATE_KEY = 'alert-state'; // written by the timer: { endpoint: { mem, lastLeave, outbox } }
+// What's been alerted is written only by the timer, in memory.js: { endpoint: { mem, lastLeave, outbox } }
 const MEM_HOURS = 6;             // forget what we've alerted about after this long
 const RETRY_MIN = 5;             // keep retrying a failed notification for this long; after that it's old news
 const MAX_SUBS = 10;
@@ -127,6 +130,8 @@ async function health(env) {
     liveTrains: await checkRail(env),
     learntSpread: await spreadHealth(env),
     pushConfigured: pushReady(env),
+    alertMemory: !env.ALERT_MEMORY ? 'KV only: an alert may sometimes repeat (add the ALERT_MEMORY binding)'
+      : await openMemory(env).then(() => 'ok', () => 'not answering: no lock-screen alerts until it does'),
     checks,
     missing,
     pushKeys: pushReady(env) ? await checkVapid(vapid(env)) : 'not set up',
@@ -285,7 +290,7 @@ async function subscribeRoute(body, env, cors) {
     const oldest = Object.values(subs).sort((a, b) => a.updatedAt - b.updatedAt)[0];
     delete subs[oldest.endpoint];
   }
-  // What we've already alerted about lives in STATE_KEY, so changing the watch list doesn't repeat alerts.
+  // What we've already alerted about lives in memory.js, so changing the watch list doesn't repeat alerts.
   subs[endpoint] = { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, min, legs, updatedAt: Date.now() };
   await saveSubs(env, subs);
   return json({ ok: true, watching: legs.length }, 200, cors);
@@ -343,7 +348,7 @@ export async function runAlerts(env, now = Date.now()) {
   const summary = { subs: 0, tracked: 0, requests: 0, pushed: 0, removed: 0, saved: false, repeat: [] };
   if (!pushReady(env) || !env.BODS_API_KEY) return summary;
   const subs = await loadSubs(env);
-  const state = (await env.SUBS.get(STATE_KEY, 'json')) || {};
+  const memory = await openMemory(env), { state } = memory;
   let changed = false, table;
   const learnt = () => (table ||= env.SUBS.get(SPREAD_KV, 'json').catch(() => null)); // once a run at most
   const pushes = [];
@@ -494,7 +499,8 @@ export async function runAlerts(env, now = Date.now()) {
 
   // Save what we're about to say before saying it. If storage is full or down, stay quiet: sending without
   // remembering would send the same alert again every minute.
-  if (changed) { await env.SUBS.put(STATE_KEY, JSON.stringify(state)); summary.saved = true; }
+  // If another run has saved since we read it, that run is dealing with these.
+  if (changed) { if (!(await memory.save())) return summary; summary.saved = true; }
 
   let after = false; // anything new to save once they're sent
   const gone = [];
@@ -520,7 +526,7 @@ export async function runAlerts(env, now = Date.now()) {
     for (const e of gone) delete latest[e];
     await saveSubs(env, latest);
   }
-  if (after) { await env.SUBS.put(STATE_KEY, JSON.stringify(state)); summary.saved = true; }
+  if (after && (await memory.save())) summary.saved = true;
   return summary;
 }
 

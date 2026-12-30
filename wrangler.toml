@@ -18,5 +18,14 @@ VAPID_PUBLIC_KEY = "BBsop9RgSg6RGEdcgGgKF-Dm6fzWNEJUTMBAyCz3dB0aogl0LPrJ7uYfqt7E
 [[kv_namespaces]]
 binding = "SUBS"
 
+# What the timer has already alerted about. KV can be a minute out of date, which made alerts repeat; this can't.
+[[durable_objects.bindings]]
+name = "ALERT_MEMORY"
+class_name = "AlertMemory"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AlertMemory"]
+
 [triggers]
 crons = ["* * * * *"]

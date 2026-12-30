@@ -1164,6 +1164,46 @@ async function checkVapid({ publicKey, privateKey, subject }) {
   return "ok";
 }
 
+// worker/src/memory.js
+var AlertMemory = class {
+  constructor(ctx) {
+    this.storage = ctx.storage;
+  }
+  async fetch(request) {
+    if (request.method === "GET") return Response.json(await this.storage.get("doc") || { v: 0, state: null });
+    const { v, state } = await request.json();
+    if (((await this.storage.get("doc"))?.v || 0) !== v) return new Response("changed by another run", { status: 409 });
+    await this.storage.put("doc", { v: v + 1, state });
+    return new Response("saved");
+  }
+};
+var KV_KEY = "alert-state";
+async function openMemory(env) {
+  const old = async () => await env.SUBS.get(KV_KEY, "json") || {};
+  if (!env.ALERT_MEMORY) {
+    const state2 = await old();
+    return { state: state2, save: async () => {
+      await env.SUBS.put(KV_KEY, JSON.stringify(state2));
+      return true;
+    } };
+  }
+  const box = env.ALERT_MEMORY.get(env.ALERT_MEMORY.idFromName("alerts"));
+  const r = await box.fetch("https://memory/");
+  if (!r.ok) throw new Error(`alert memory: ${r.status}`);
+  let { v, state } = await r.json();
+  state ||= await old();
+  return {
+    state,
+    save: async () => {
+      const w = await box.fetch("https://memory/", { method: "PUT", body: JSON.stringify({ v, state }) });
+      if (w.status === 409) return false;
+      if (!w.ok) throw new Error(`alert memory: ${w.status}`);
+      v++;
+      return true;
+    }
+  };
+}
+
 // worker/src/spread.js
 var SPREAD_KV = "spread";
 var MAX_BYTES = 1e5;
@@ -1267,13 +1307,12 @@ async function getSpread(url, env, json2, cors) {
 }
 
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-27a";
+var WORKER_VERSION = "2026-12-30a";
 var CACHE_SECONDS = 10;
 var TRAIN_CACHE_SECONDS = 30;
 var BACKUP_SECONDS = 300;
 var MAX_SPAN_DEG = 0.6;
 var SUBS_KEY = "subs";
-var STATE_KEY = "alert-state";
 var MEM_HOURS = 6;
 var RETRY_MIN = 5;
 var MAX_SUBS = 10;
@@ -1352,6 +1391,7 @@ async function health(env) {
     liveTrains: await checkRail(env),
     learntSpread: await spreadHealth(env),
     pushConfigured: pushReady(env),
+    alertMemory: !env.ALERT_MEMORY ? "KV only: an alert may sometimes repeat (add the ALERT_MEMORY binding)" : await openMemory(env).then(() => "ok", () => "not answering: no lock-screen alerts until it does"),
     checks,
     missing,
     pushKeys: pushReady(env) ? await checkVapid(vapid(env)) : "not set up",
@@ -1557,7 +1597,7 @@ async function runAlerts(env, now = Date.now()) {
   const summary = { subs: 0, tracked: 0, requests: 0, pushed: 0, removed: 0, saved: false, repeat: [] };
   if (!pushReady(env) || !env.BODS_API_KEY) return summary;
   const subs = await loadSubs(env);
-  const state = await env.SUBS.get(STATE_KEY, "json") || {};
+  const memory = await openMemory(env), { state } = memory;
   let changed = false, table2;
   const learnt = () => table2 ||= env.SUBS.get(SPREAD_KV, "json").catch(() => null);
   const pushes = [];
@@ -1694,9 +1734,9 @@ async function runAlerts(env, now = Date.now()) {
       else if (st.state === "coming") cur = { state: "live", delay: st.delayMin, eta: st.eta };
       if (!cur) continue;
       const prev = j.mine.mem[import_live.default.tripKey(j.leg.key)] || null;
-      const { alert, memory } = import_live.default.decideAlert(prev, cur, j.sub.min);
-      if (memory !== prev) {
-        j.mine.mem[import_live.default.tripKey(j.leg.key)] = { ...memory, at: now };
+      const { alert, memory: memory2 } = import_live.default.decideAlert(prev, cur, j.sub.min);
+      if (memory2 !== prev) {
+        j.mine.mem[import_live.default.tripKey(j.leg.key)] = { ...memory2, at: now };
         changed = true;
       }
       if (!alert) continue;
@@ -1706,7 +1746,7 @@ async function runAlerts(env, now = Date.now()) {
   }
   if (trainJobs.length && await checkTrains(env, trainJobs, queue, now, summary, learnt)) changed = true;
   if (changed) {
-    await env.SUBS.put(STATE_KEY, JSON.stringify(state));
+    if (!await memory.save()) return summary;
     summary.saved = true;
   }
   let after = false;
@@ -1740,10 +1780,7 @@ async function runAlerts(env, now = Date.now()) {
     for (const e of gone) delete latest[e];
     await saveSubs(env, latest);
   }
-  if (after) {
-    await env.SUBS.put(STATE_KEY, JSON.stringify(state));
-    summary.saved = true;
-  }
+  if (after && await memory.save()) summary.saved = true;
   return summary;
 }
 var REPEATS = 3;
@@ -1821,6 +1858,7 @@ function withHeaders(res, headers) {
   return r;
 }
 export {
+  AlertMemory,
   WORKER_VERSION,
   index_default as default,
   repeatAlerts,

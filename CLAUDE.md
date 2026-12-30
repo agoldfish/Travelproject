@@ -30,8 +30,9 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - `sw.js`: offline shell, push handler, notification click. Files are served from one saved version, so phones only get a change
   when `VERSION` in `sw.js` is bumped, and show it the second time the app is opened. A test fails, with the fingerprint to paste, if you forget.
 - `worker/src/`: the Cloudflare Worker. `/vehicles` is the BODS proxy, `/push/*` handles push
-  subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has documents with one writer each:
-  `subs` (phones) and `alert-state` (the cron: what's been alerted, plus failed pushes to retry). Keep it that way. `worker/dist/hometime-worker.js` is
+  subscriptions, and a once-a-minute cron (`runAlerts`) sends Web Push. KV has `subs`, written only by
+  phones. What's been alerted, plus failed pushes to retry, is written only by the cron, in a Durable Object (`worker/src/memory.js`): KV reads
+  can be a minute or more old, so the cron could miss what it had just sent and send it again. Never keep that in KV. `worker/dist/hometime-worker.js` is
   the single paste-ready file; rebuild it with `npm run build:worker` (a test fails if it's stale). Bump
   `WORKER_VERSION` in `worker/src/index.js` when the Worker changes; `/health` shows it and lists missing settings.
 - Live trains: `worker/src/rail.js` asks National Rail (Rail Data Marketplace, secret `RAIL_API_KEY`) and `/trains` serves the
@@ -42,7 +43,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   `learn.mjs` replays the recording through `live.js`, so the bus maths exists once; don't copy it into Python. Errors are actual minus
   predicted, in minutes; `n` counts buses, not readings, and each bus weighs the same. Moments when the app still showed a bus that had
   just gone count; a bus standing at the stop doesn't. Real config, `.env` and recordings are git-ignored: they'd show the owner's routes.
-- `worker/src/spread.js`: `PUT /spread` (from the Pi, secret `SPREAD_KEY`) and `GET /spread?line=X`. A third KV document, `spread`,
+- `worker/src/spread.js`: `PUT /spread` (from the Pi, secret `SPREAD_KEY`) and `GET /spread?line=X`. Another KV document, `spread`,
   written only by the PUT. Without the secret both answer 501; `/health` → `learntSpread` says so.
 - `alex/`: "Alex's version", for Brighton & Hove. The same `app.js`, `style.css` and Worker; `alex/edition.js` (`HOME_EDITION`) sets
   the search centre, its own storage keys (`hometime-alex.*`) and no learnt timings (the recorder's are Bristol's, and route numbers clash).

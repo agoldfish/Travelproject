@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import worker, { runAlerts, repeatAlerts } from '../worker/src/index.js';
+import worker, { runAlerts, repeatAlerts, AlertMemory } from '../worker/src/index.js';
 import { generateVapidKeys } from '../worker/src/webpush.js';
 import { fakeSubscription, decrypt } from './helpers/push-fakes.mjs';
 const require = createRequire(import.meta.url);
@@ -259,6 +259,38 @@ test('if what was sent cannot be saved, nothing is sent (it would repeat every m
   assert.equal(pushed.length, 0);
   assert.equal((await runAlerts(env)).pushed, 1, 'sent once storage works again');
   assert.equal((await runAlerts(env)).pushed, 0);
+});
+
+/** Cloudflare KV as documented: a write can take over a minute to show up elsewhere. Here every read is from before the last write. */
+const staleKv = () => { const now = new Map(), before = new Map(); return { get: async (k) => JSON.parse((k === 'subs' ? now : before).get(k) ?? 'null'), put: async (k, v) => { before.set(k, now.get(k)); now.set(k, v); } }; };
+/** Cloudflare's Durable Object binding, around the real class. One request at a time, as Cloudflare does while storage is busy. */
+const memoryBinding = () => { const m = new Map(), o = new AlertMemory({ storage: { get: async (k) => structuredClone(m.get(k)), put: async (k, v) => void m.set(k, structuredClone(v)) } }); let last = Promise.resolve(); return { idFromName: (n) => n, get: () => ({ fetch: (u, i) => (last = last.then(() => o.fetch(new Request(u, i)))) }) }; };
+const lateBus = async (e, id) => {
+  pushed.length = 0; pushStatus = 201; delayMin = 5; simNow = null;
+  await worker.fetch(new Request('https://w.example/push/subscribe', { method: 'POST', headers: { Origin: ORIGIN }, body: JSON.stringify({ subscription: phone.sub, legs: [{ ...leg, key: `${id}|stop20` }], min: 2 }) }), e, {});
+};
+
+test('an alert is not repeated when KV is out of date', async () => {
+  const e = { ...env, SUBS: staleKv(), ALERT_MEMORY: memoryBinding() };
+  await lateBus(e, 'stale');
+  for (let i = 0; i < 4; i++) await runAlerts(e);
+  assert.equal(titles().length, 1);
+});
+
+test('two runs of the timer at once send an alert once', async () => {
+  const e = { ...env, SUBS: staleKv(), ALERT_MEMORY: memoryBinding() };
+  await lateBus(e, 'twice');
+  await Promise.all([runAlerts(e), runAlerts(e)]);
+  assert.equal(titles().length, 1);
+});
+
+test('moving the memory out of KV does not repeat what was already said', async () => {
+  const e = { ...env, SUBS: { ...kv, data: new Map(), writes: 0 } };
+  await lateBus(e, 'moved');
+  await runAlerts(e);
+  e.ALERT_MEMORY = memoryBinding();
+  await runAlerts(e); await runAlerts(e);
+  assert.equal(titles().length, 1);
 });
 
 test('lock-screen notifications have no emoji', () => {

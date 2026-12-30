@@ -1567,7 +1567,7 @@ async function testRoute(body, env, cors, ctx) {
   if (!sub) return json({ error: "subscribe first" }, 404, cors);
   const keys = await checkVapid(vapid(env));
   if (keys !== "ok") return json({ error: `push keys problem: ${keys}` }, 500, cors);
-  const message = { title: "Home Time alerts are working", body: "This one buzzes a few times, as it will when it's time to get off.", tag: "test", type: "alight" };
+  const message = { title: "Home Time alerts are working", body: "This one buzzes twice, as it will when it's time to get off.", tag: "test", type: "alight" };
   let r;
   try {
     r = await sendPush(sub, message, vapid(env), { ttl: 120 });
@@ -1783,7 +1783,7 @@ async function runAlerts(env, now = Date.now()) {
   if (after && await memory.save()) summary.saved = true;
   return summary;
 }
-var REPEATS = 3;
+var REPEATS = 1;
 var REPEAT_GAP_MS = 4e3;
 async function repeatAlerts(env, list, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
   const going = new Set(list || []);

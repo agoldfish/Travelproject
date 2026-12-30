@@ -309,7 +309,7 @@ async function testRoute(body, env, cors, ctx) {
   const keys = await checkVapid(vapid(env));
   if (keys !== 'ok') return json({ error: `push keys problem: ${keys}` }, 500, cors);
   // Repeats like the real "Get off soon", so you can feel what that's like.
-  const message = { title: 'Home Time alerts are working', body: "This one buzzes a few times, as it will when it's time to get off.", tag: 'test', type: 'alight' };
+  const message = { title: 'Home Time alerts are working', body: "This one buzzes twice, as it will when it's time to get off.", tag: 'test', type: 'alight' };
   let r;
   try {
     r = await sendPush(sub, message, vapid(env), { ttl: 120 });
@@ -530,9 +530,9 @@ export async function runAlerts(env, now = Date.now()) {
   return summary;
 }
 
-const REPEATS = 3, REPEAT_GAP_MS = 4000;
+const REPEATS = 1, REPEAT_GAP_MS = 4000;
 /**
- * Send these again a few times, seconds apart, so the phone keeps buzzing: an iPhone web app can't vibrate by itself.
+ * Send these once more, seconds later, so the phone buzzes twice: an iPhone web app can't vibrate by itself. (The owner found four too many.)
  * Nothing is saved: these are extras, and one that fails is dropped. Out of date after 30 s.
  */
 export async function repeatAlerts(env, list, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {

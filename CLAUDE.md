@@ -95,7 +95,7 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 
 ## Getting off (owner's request, 27 Dec 2026)
 - "Get off soon" must buzz hard and repeatedly. In the app, `buzzUntilSeen` vibrates until you touch the screen (1 min at most).
-  iPhones have no vibration for web pages, so the Worker sends the alert again 3 times, 4 s apart (`repeatAlerts`, nothing saved),
+  iPhones have no vibration for web pages, so the Worker sends the alert twice, 4 s apart (`repeatAlerts`, nothing saved; it was four until the owner asked for two on 30 Dec),
   and `sw.js` closes the last one first. "Send a test alert" repeats the same way. iOS decides how strong each buzz is.
 
 ## On board (owner's request, 27 Dec 2026)

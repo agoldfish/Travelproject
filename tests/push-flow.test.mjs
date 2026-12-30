@@ -300,13 +300,13 @@ test('lock-screen notifications have no emoji', () => {
   assert.deepEqual(offending, []);
 });
 
-test('"Get off soon" is sent three more times, seconds apart, and stops if the phone cannot be reached', async () => {
+test('"Get off soon" is sent twice, seconds apart', async () => {
   const waits = [], message = { title: 'Get off soon: Stop 20', body: 'x', tag: 'a#off', type: 'alight' };
   const wait = async (ms) => { waits.push(ms); };
   pushStatus = 201; pushed.length = 0;
   await repeatAlerts(env, [{ sub: phone.sub, message }], wait);
-  assert.deepEqual(pushed.map((p) => p.message), [1, 2, 3].map((again) => ({ ...message, again })));
-  assert.deepEqual(waits, [4000, 4000, 4000]);
+  assert.deepEqual(pushed.map((p) => p.message), [{ ...message, again: 1 }]);
+  assert.deepEqual(waits, [4000]);
   assert.ok(pushed.every((p) => p.headers.TTL === '30'));
   pushStatus = 500; pushed.length = 0;
   await repeatAlerts(env, [{ sub: phone.sub, message }], wait);

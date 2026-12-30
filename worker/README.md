@@ -99,6 +99,9 @@ has 60 buses behind it, both use built-in estimates. *Change* (or *Options* in t
 - **Requests:** the timer uses about 1,440 of the 100,000 free requests a day.
 - **Storage writes:** the Worker only writes to storage when something changes (a new watch list or an
   alert), which stays well inside the 1,000 free writes a day.
+- **Counting calls:** `/usage` shows how many calls went to each service each day (UTC): `plan`, `trip`, `geocode` (Transitous,
+  which asks to be told about more than roughly 720 `plan` calls a day), `place` (Nominatim), `bods`, `rail`, and `worker` (requests to
+  this Worker). It keeps totals only, in a Durable Object: each request to the Worker uses 1 of its 100,000 free writes a day.
 - **CPU time:** each run must finish within the free plan's 10 ms of CPU time. Most of it goes on reading
   BODS's answer (every bus in the area), so routes over the same ground share one download. If the Worker's logs
   show "exceeded CPU" errors (for example while watching several routes at once), the $5-a-month
@@ -109,6 +112,7 @@ has 60 buses behind it, both use built-in estimates. *Change* (or *Options* in t
 - `src/siri.js`: BODS fetching and parsing
 - `src/webpush.js`: Web Push encryption and signing
 - `src/spread.js`: the learnt table from the Pi
+- `src/usage.js`: counts calls to other services
 - `../live.js`: the bus maths, shared with the app
 - `../odds.js`: when to leave, shared with the app
 - `dist/hometime-worker.js`: all of the above in one file for pasting. Rebuild with

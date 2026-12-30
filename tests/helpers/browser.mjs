@@ -28,7 +28,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 export async function openPhone(world, { start = T, pos = at(10), push = false, storage = {}, page: file = 'index.html' } = {}) {
   const ctx = await browser.newContext({ geolocation: { latitude: pos[0], longitude: pos[1], accuracy: 10 }, permissions: ['geolocation'], timezoneId: 'Europe/London', viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
-  const sim = { now: start, plans: [], subs: [], spreads: [], errors: [] };
+  const sim = { now: start, plans: [], subs: [], spreads: [], counts: [], errors: [] };
   let page;
   await ctx.addInitScript(({ push, storage }) => {
     const first = { 'hometime.alerts': { on: true, min: 2, sound: false }, ...storage };
@@ -61,6 +61,7 @@ export async function openPhone(world, { start = T, pos = at(10), push = false, 
       sim.spreads.push(u.searchParams.get('line'));
       return world.spread ? json(r, world.spread(u.searchParams.get('line'))) : json(r, { error: 'not set up' }, 501);
     }
+    if (u.pathname === '/count') { sim.counts.push(JSON.parse(r.request().postData())); return r.fulfill({ status: 204 }); }
     if (u.pathname === '/push/subscribe') {
       if (world.workerDown) return json(r, { error: 'storage is full' }, 500);
       sim.subs.push(JSON.parse(r.request().postData()));

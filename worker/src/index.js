@@ -8,6 +8,8 @@
  *      GET  /trains?from=BRSTLTM&to=BRSTPWY   (the journey planner's station codes)
  *    How far out arrival estimates usually are, learnt by the recorder on a Raspberry Pi (spread.js):
  *      GET  /spread?line=Y1      PUT /spread (from the Pi, with SPREAD_KEY)
+ *    How many calls are made to other services each day (usage.js):
+ *      GET  /usage               POST /count (from the app)
  * 2. Lock-screen delay alerts (Web Push): your phone registers the buses you're watching;
  *    a once-a-minute timer checks them against BODS and sends a notification when one is
  *    late, early, back on time or has left your stop early, even with the app closed.
@@ -36,9 +38,12 @@ import { crsFor } from './stations.js';
 import { sendPush, checkVapid } from './webpush.js';
 import { openMemory } from './memory.js';
 import { putSpread, getSpread, spreadHealth, SPREAD_KV } from './spread.js';
-export { AlertMemory } from './memory.js'; // Cloudflare finds the Durable Object by this name
+import { UsageCounter, tally, getUsage, countRoute } from './usage.js';
 
-export const WORKER_VERSION = '2026-12-30a'; // bump when the Worker changes, so /health shows which copy is running
+export { UsageCounter };
+export { AlertMemory } from './memory.js'; // Cloudflare finds both Durable Objects by these names
+
+const WORKER_VERSION = '2026-12-30b'; // bump when the Worker changes, so /health shows which copy is running. Not exported: Cloudflare's runtime may refuse to start with an export that isn't a function
 const CACHE_SECONDS = 10;  // BODS updates roughly every 10–30 s
 const TRAIN_CACHE_SECONDS = 30;
 const BACKUP_SECONDS = 300; // last good answer, served if BODS fails (the app ages the positions itself)
@@ -58,62 +63,73 @@ const PUSH_HOSTS = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\
 
 export default {
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    const origin = request.headers.get('Origin') || '';
-    const allowed = (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
-    const originOk = allowed.length === 0 || allowed.includes(origin);
-    const cors = {
-      'Access-Control-Allow-Origin': originOk && origin ? origin : allowed[0] || '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      Vary: 'Origin',
-    };
-
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-    // /health only shows yes/no checks (never values), so it opens anywhere, including typed into a
-    // phone's browser, which sends no Origin. Bus data and push stay limited to ALLOWED_ORIGINS.
-    const isHealth = request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health');
-    // The Pi isn't a browser, so it sends no Origin; its key is checked instead.
-    const isUpload = request.method === 'PUT' && url.pathname === '/spread';
-    if (!originOk && !isHealth && !isUpload) return json({ error: 'origin not allowed' }, 403, cors);
-
-    try {
-      if (isUpload) return await putSpread(request, env, json);
-      if (request.method === 'GET') {
-        if (url.pathname === '/' || url.pathname === '/health') {
-          return json(await health(env), 200, cors);
-        }
-        if (url.pathname === '/vehicles') return await vehiclesRoute(url, env, ctx, cors);
-        if (url.pathname === '/trains') return await trainsRoute(url, env, ctx, cors);
-        if (url.pathname === '/spread') return await getSpread(url, env, json, cors);
-        if (url.pathname === '/push/key') {
-          if (!pushReady(env)) return json({ error: 'push alerts are not set up on this worker' }, 501, cors);
-          return json({ publicKey: vapid(env).publicKey }, 200, cors);
-        }
-      }
-      if (request.method === 'POST' && url.pathname.startsWith('/push/')) {
-        if (!pushReady(env)) return json({ error: 'push alerts are not set up on this worker' }, 501, cors);
-        const text = await request.text();
-        if (text.length > MAX_BODY) return json({ error: 'too large' }, 413, cors);
-        let body;
-        try { body = JSON.parse(text); } catch { return json({ error: 'bad JSON' }, 400, cors); }
-        if (url.pathname === '/push/subscribe') return await subscribeRoute(body, env, cors);
-        if (url.pathname === '/push/unsubscribe') return await unsubscribeRoute(body, env, cors);
-        if (url.pathname === '/push/test') return await testRoute(body, env, cors, ctx);
-      }
-      return json({ error: 'not found' }, 404, cors);
-    } catch (e) {
-      return json({ error: e.status ? `BODS replied ${e.status}` : 'server error' }, e.status ? 502 : 500, cors);
-    }
+    const used = tally(env);
+    used.add('worker');
+    const res = await answer(request, env, ctx, used);
+    if (env.USAGE) ctx.waitUntil(used.save());
+    return res;
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runAlerts(env).then((r) => repeatAlerts(env, r.repeat)));
+    const used = tally(env);
+    ctx.waitUntil(runAlerts(env, Date.now(), used).finally(() => used.save()).then((r) => repeatAlerts(env, r.repeat)));
   },
 };
 
+async function answer(request, env, ctx, used) {
+  const url = new URL(request.url);
+  const origin = request.headers.get('Origin') || '';
+  const allowed = (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const originOk = allowed.length === 0 || allowed.includes(origin);
+  const cors = {
+    'Access-Control-Allow-Origin': originOk && origin ? origin : allowed[0] || '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    Vary: 'Origin',
+  };
+
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  // /health only shows yes/no checks (never values), so it opens anywhere, including typed into a
+  // phone's browser, which sends no Origin. Bus data and push stay limited to ALLOWED_ORIGINS.
+  const isHealth = request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health' || url.pathname === '/usage'); // /usage is only totals
+  // The Pi isn't a browser, so it sends no Origin; its key is checked instead.
+  const isUpload = request.method === 'PUT' && url.pathname === '/spread';
+  if (!originOk && !isHealth && !isUpload) return json({ error: 'origin not allowed' }, 403, cors);
+
+  try {
+    if (isUpload) return await putSpread(request, env, json);
+    if (request.method === 'GET') {
+      if (url.pathname === '/' || url.pathname === '/health') {
+        return json(await health(env, used), 200, cors);
+      }
+      if (url.pathname === '/usage') return await getUsage(env, json, cors);
+      if (url.pathname === '/vehicles') return await vehiclesRoute(url, env, ctx, cors, used);
+      if (url.pathname === '/trains') return await trainsRoute(url, env, ctx, cors, used);
+      if (url.pathname === '/spread') return await getSpread(url, env, json, cors);
+      if (url.pathname === '/push/key') {
+        if (!pushReady(env)) return json({ error: 'push alerts are not set up on this worker' }, 501, cors);
+        return json({ publicKey: vapid(env).publicKey }, 200, cors);
+      }
+    }
+    if (request.method === 'POST' && url.pathname === '/count') return await countRoute(request, used, json, cors);
+    if (request.method === 'POST' && url.pathname.startsWith('/push/')) {
+      if (!pushReady(env)) return json({ error: 'push alerts are not set up on this worker' }, 501, cors);
+      const text = await request.text();
+      if (text.length > MAX_BODY) return json({ error: 'too large' }, 413, cors);
+      let body;
+      try { body = JSON.parse(text); } catch { return json({ error: 'bad JSON' }, 400, cors); }
+      if (url.pathname === '/push/subscribe') return await subscribeRoute(body, env, cors);
+      if (url.pathname === '/push/unsubscribe') return await unsubscribeRoute(body, env, cors);
+      if (url.pathname === '/push/test') return await testRoute(body, env, cors, ctx);
+    }
+    return json({ error: 'not found' }, 404, cors);
+  } catch (e) {
+    return json({ error: e.status ? `BODS replied ${e.status}` : 'server error' }, e.status ? 502 : 500, cors);
+  }
+}
+
 /** What's set up and what's missing, in plain words, for checking from a phone. Never shows values. */
-async function health(env) {
+async function health(env, used) {
   const checks = {
     BODS_API_KEY: !!env.BODS_API_KEY,
     ALLOWED_ORIGINS: !!(env.ALLOWED_ORIGINS || '').trim(),
@@ -127,7 +143,7 @@ async function health(env) {
     ok: true,
     version: WORKER_VERSION,
     keyConfigured: checks.BODS_API_KEY,
-    liveTrains: await checkRail(env),
+    liveTrains: await checkRail(env, Date.now(), () => used.add('rail')),
     learntSpread: await spreadHealth(env),
     pushConfigured: pushReady(env),
     alertMemory: !env.ALERT_MEMORY ? 'KV only: an alert may sometimes repeat (add the ALERT_MEMORY binding)'
@@ -146,7 +162,7 @@ const vapid = (env) => ({ publicKey: clean(env.VAPID_PUBLIC_KEY), privateKey: cl
 
 /* ---------------- /vehicles ---------------- */
 
-async function vehiclesRoute(url, env, ctx, cors) {
+async function vehiclesRoute(url, env, ctx, cors, used) {
   if (!env.BODS_API_KEY) return json({ error: 'BODS_API_KEY is not set on the worker' }, 500, cors);
   const line = (url.searchParams.get('line') || '').trim();
   if (!/^[A-Za-z0-9]{1,8}$/.test(line)) return json({ error: 'line must be a route number like Y1' }, 400, cors);
@@ -165,7 +181,7 @@ async function vehiclesRoute(url, env, ctx, cors) {
   const backupKey = new Request(`${cacheKey.url}&backup=1`);
   let vehicles;
   try {
-    vehicles = await fetchVehicles(env.BODS_API_KEY, line, box, { cacheTtl: CACHE_SECONDS });
+    vehicles = await fetchVehicles(env.BODS_API_KEY, line, box, { cacheTtl: CACHE_SECONDS, onCall: () => used.add('bods') });
   } catch (e) {
     const backup = await cache.match(backupKey);
     if (backup) {
@@ -185,7 +201,7 @@ async function vehiclesRoute(url, env, ctx, cors) {
 
 /* ---------------- /trains ---------------- */
 
-async function trainsRoute(url, env, ctx, cors) {
+async function trainsRoute(url, env, ctx, cors, used) {
   if (!env.RAIL_API_KEY) return json({ error: 'live trains are not set up on this worker' }, 501, cors);
   const from = url.searchParams.get('from'), to = url.searchParams.get('to');
   const a = crsFor(from), b = crsFor(to);
@@ -195,7 +211,7 @@ async function trainsRoute(url, env, ctx, cors) {
   const hit = await cache.match(cacheKey);
   if (hit) return withHeaders(hit, cors);
   let trains;
-  try { trains = await fetchTrains(env, from, to); } catch (e) {
+  try { trains = await fetchTrains(env, from, to, () => used.add('rail')); } catch (e) {
     return json({ error: e.status ? e.message : 'could not reach National Rail' }, 502, cors);
   }
   const res = json({ trains, fetchedAt: new Date().toISOString() }, 200, { 'Cache-Control': `public, max-age=${TRAIN_CACHE_SECONDS}` });
@@ -344,7 +360,7 @@ const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-dig
 const fmt = (t) => clock.format(new Date(t));
 
 /** Check every watched bus and push alerts. Returns a summary (used by tests and logs). */
-export async function runAlerts(env, now = Date.now()) {
+export async function runAlerts(env, now = Date.now(), used = tally(env)) {
   const summary = { subs: 0, tracked: 0, requests: 0, pushed: 0, removed: 0, saved: false, repeat: [] };
   if (!pushReady(env) || !env.BODS_API_KEY) return summary;
   const subs = await loadSubs(env);
@@ -424,7 +440,7 @@ export async function runAlerts(env, now = Date.now()) {
 
   // Ask for everything at once, so a slow answer for one doesn't hold up the others' alerts.
   summary.requests = requests.length;
-  const answers = await Promise.all(requests.map((r) => fetchVehicles(env.BODS_API_KEY, r.lines, r.box).catch(() => null))); // null: leave reminders still work on the timetable
+  const answers = await Promise.all(requests.map((r) => fetchVehicles(env.BODS_API_KEY, r.lines, r.box, { onCall: () => used.add('bods') }).catch(() => null))); // null: leave reminders still work on the timetable
   for (const [i, r] of requests.entries()) {
     const vehicles = answers[i];
     for (const j of r.js) {
@@ -495,7 +511,7 @@ export async function runAlerts(env, now = Date.now()) {
     }
   }
 
-  if (trainJobs.length && (await checkTrains(env, trainJobs, queue, now, summary, learnt))) changed = true;
+  if (trainJobs.length && (await checkTrains(env, trainJobs, queue, now, summary, learnt, used))) changed = true;
 
   // Save what we're about to say before saying it. If storage is full or down, stay quiet: sending without
   // remembering would send the same alert again every minute.
@@ -550,7 +566,7 @@ export async function repeatAlerts(env, list, wait = (ms) => new Promise((r) => 
 const offKey = (leg) => `${HomeLive.tripKey(leg.key)}|${leg.offStop || ''}#off`;
 
 /** The same alerts for trains, from National Rail's departure boards. Returns true if anything needs saving. */
-async function checkTrains(env, jobs, queue, now, summary, learnt) {
+async function checkTrains(env, jobs, queue, now, summary, learnt, used) {
   let changed = false;
   const remember = (j, k, v) => { j.mine.mem[k] = { ...v, at: now }; changed = true; };
   const boards = new Map(); // one request per pair of stations
@@ -561,7 +577,7 @@ async function checkTrains(env, jobs, queue, now, summary, learnt) {
     const lastDelay = j.mine.mem[`${trip}#arr`]?.delay || 0;
     if (env.RAIL_API_KEY && now < leg.sched + (Math.max(0, lastDelay) + 3) * 60e3 && !boards.has(pair)) {
       summary.requests++;
-      boards.set(pair, fetchTrains(env, leg.from, leg.to).catch(() => null)); // reminders still work on the timetable
+      boards.set(pair, fetchTrains(env, leg.from, leg.to, () => used.add('rail')).catch(() => null)); // reminders still work on the timetable
     }
     const st = HomeLive.trainStatus(await boards.get(pair), leg, now);
     const send = (type, delay, info, tag = trip) => {

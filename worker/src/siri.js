@@ -10,15 +10,18 @@ const TIMEOUT_MS = 8000;
  * Buses on one route, or several (an array), inside a box. box = [minLat, maxLat, minLon, maxLon].
  * Throws on network/HTTP errors.
  */
-export async function fetchVehicles(apiKey, lines, box, { cacheTtl, now = Date.now() } = {}) {
+export async function fetchVehicles(apiKey, lines, box, { cacheTtl, now = Date.now(), onCall } = {}) {
   const [minLat, maxLat, minLon, maxLon] = box;
   // BODS wants minLon,minLat,maxLon,maxLat (longitude first).
   const url = `${BODS}?boundingBox=${minLon},${minLat},${maxLon},${maxLat}&api_key=${encodeURIComponent(apiKey)}`;
-  const get = () => fetch(url, {
-    headers: { Accept: 'text/xml, */*' }, // BODS answers 406 to application/xml
-    signal: AbortSignal.timeout(TIMEOUT_MS), // BODS sometimes hangs; don't hold the request open
-    ...(cacheTtl ? { cf: { cacheTtl } } : {}),
-  });
+  const get = () => {
+    onCall?.(); // counted before asking, as a failed call counts too
+    return fetch(url, {
+      headers: { Accept: 'text/xml, */*' }, // BODS answers 406 to application/xml
+      signal: AbortSignal.timeout(TIMEOUT_MS), // BODS sometimes hangs; don't hold the request open
+      ...(cacheTtl ? { cf: { cacheTtl } } : {}),
+    });
+  };
   let res;
   try {
     res = await get();

@@ -39,6 +39,9 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
   app; `stations.js` maps the planner's TIPLOC codes to CRS. `trainStatus` in `live.js` finds your train on the board.
   Without the key `/trains` answers 501 and the app shows timetable times. `/health` → `liveTrains` says if the key works.
   Built from other projects' code and fake boards: not yet checked against the real service or real planner stop ids.
+- `worker/src/usage.js`: `GET /usage` shows calls per day to each outside service (totals only, public). Phones report their own planner calls to
+  `POST /count` every 5 min and when hidden (`countCall`, `sendCalls` in `app.js`). Durable Object `USAGE`; without it nothing is counted.
+  Transitous asks to be told above roughly 720 `/plan` calls a day in total: an open app makes about 120 an hour (two a minute).
 - `recorder/`: for the owner's Raspberry Pi (Docker). `recorder.py` polls BODS every 30 s into SQLite; `learner.py` runs nightly.
   `learn.mjs` replays the recording through `live.js`, so the bus maths exists once; don't copy it into Python. Errors are actual minus
   predicted, in minutes; `n` counts buses, not readings, and each bus weighs the same. Moments when the app still showed a bus that had

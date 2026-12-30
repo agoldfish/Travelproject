@@ -14,12 +14,13 @@ let working = 0; // index of the product that answered last
  * Returns [{ std, etd, platform, cancelled, reason, operator, destination, sta, eta }] where sta/eta are for the
  * station you're going to. Throws { status } on trouble; status 400 means an unknown station.
  */
-export async function fetchTrains(env, from, to) {
+export async function fetchTrains(env, from, to, onCall) {
   const a = crsFor(from), b = crsFor(to);
   if (!a || !b) throw Object.assign(new Error('unknown station'), { status: 400 });
   const query = `/${a}?numRows=10&timeWindow=120&filterCrs=${b}&filterType=to`;
   let failed;
   for (const i of [working, 1 - working]) {
+    onCall?.();
     const res = await fetch(PRODUCTS[i] + query, {
       headers: { 'x-apikey': String(env.RAIL_API_KEY).trim(), Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; home-time)' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -55,11 +56,11 @@ export function parseBoard(board, toCrs) {
 
 let checked = null; // { at, result }: /health is public, so don't let it use up the key's requests
 /** Does the key work? 'ok', 'not set up' or what National Rail said. */
-export async function checkRail(env, now = Date.now()) {
+export async function checkRail(env, now = Date.now(), onCall) {
   if (!env.RAIL_API_KEY) return 'not set up';
   if (checked && now - checked.at < 5 * 60e3) return checked.result;
   let result = 'ok';
-  try { await fetchTrains(env, 'BRSTLTM', 'BRSTPWY'); } catch (e) {
+  try { await fetchTrains(env, 'BRSTLTM', 'BRSTPWY', onCall); } catch (e) {
     result = e.status === 401 || e.status === 403 ? 'National Rail refused RAIL_API_KEY: check the key and that you are subscribed to Live Departure Board' : e.status ? e.message : 'could not reach National Rail';
   }
   checked = { at: now, result };

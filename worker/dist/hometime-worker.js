@@ -898,16 +898,19 @@ var import_odds = __toESM(require_odds(), 1);
 var BODS = "https://data.bus-data.dft.gov.uk/api/v1/datafeed/";
 var MAX_AGE_MIN = 10;
 var TIMEOUT_MS = 8e3;
-async function fetchVehicles(apiKey, lines, box, { cacheTtl, now = Date.now() } = {}) {
+async function fetchVehicles(apiKey, lines, box, { cacheTtl, now = Date.now(), onCall } = {}) {
   const [minLat, maxLat, minLon, maxLon] = box;
   const url = `${BODS}?boundingBox=${minLon},${minLat},${maxLon},${maxLat}&api_key=${encodeURIComponent(apiKey)}`;
-  const get = () => fetch(url, {
-    headers: { Accept: "text/xml, */*" },
-    // BODS answers 406 to application/xml
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-    // BODS sometimes hangs; don't hold the request open
-    ...cacheTtl ? { cf: { cacheTtl } } : {}
-  });
+  const get = () => {
+    onCall?.();
+    return fetch(url, {
+      headers: { Accept: "text/xml, */*" },
+      // BODS answers 406 to application/xml
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      // BODS sometimes hangs; don't hold the request open
+      ...cacheTtl ? { cf: { cacheTtl } } : {}
+    });
+  };
   let res;
   try {
     res = await get();
@@ -1002,12 +1005,13 @@ var PRODUCTS = [
 ];
 var TIMEOUT_MS2 = 8e3;
 var working = 0;
-async function fetchTrains(env, from, to) {
+async function fetchTrains(env, from, to, onCall) {
   const a = crsFor(from), b = crsFor(to);
   if (!a || !b) throw Object.assign(new Error("unknown station"), { status: 400 });
   const query = `/${a}?numRows=10&timeWindow=120&filterCrs=${b}&filterType=to`;
   let failed;
   for (const i of [working, 1 - working]) {
+    onCall?.();
     const res = await fetch(PRODUCTS[i] + query, {
       headers: { "x-apikey": String(env.RAIL_API_KEY).trim(), Accept: "application/json", "User-Agent": "Mozilla/5.0 (compatible; home-time)" },
       signal: AbortSignal.timeout(TIMEOUT_MS2)
@@ -1040,12 +1044,12 @@ function parseBoard(board, toCrs) {
   });
 }
 var checked = null;
-async function checkRail(env, now = Date.now()) {
+async function checkRail(env, now = Date.now(), onCall) {
   if (!env.RAIL_API_KEY) return "not set up";
   if (checked && now - checked.at < 5 * 6e4) return checked.result;
   let result = "ok";
   try {
-    await fetchTrains(env, "BRSTLTM", "BRSTPWY");
+    await fetchTrains(env, "BRSTLTM", "BRSTPWY", onCall);
   } catch (e) {
     result = e.status === 401 || e.status === 403 ? "National Rail refused RAIL_API_KEY: check the key and that you are subscribed to Live Departure Board" : e.status ? e.message : "could not reach National Rail";
   }
@@ -1266,8 +1270,65 @@ async function getSpread(url, env, json2, cors) {
   return json2({ v: t.v, made: t.made, days: t.days, cells: t.cells, routes }, 200, { ...cors, "Cache-Control": "private, max-age=3600" });
 }
 
+// worker/src/usage.js
+var KEEP_DAYS = 60;
+var FROM_APP = ["plan", "trip", "geocode", "place"];
+var MAX_EACH = 1e3;
+var dayOf = (t) => new Date(t).toISOString().slice(0, 10);
+var UsageCounter = class {
+  constructor(state) {
+    this.sql = state.storage.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, counts TEXT NOT NULL) WITHOUT ROWID");
+  }
+  async fetch(request) {
+    if (request.method === "POST") {
+      const { day, counts } = await request.json();
+      const had = this.sql.exec("SELECT counts FROM days WHERE day = ?", day).toArray()[0];
+      const all = had ? JSON.parse(had.counts) : {};
+      for (const [k, n] of Object.entries(counts)) all[k] = (all[k] || 0) + n;
+      this.sql.exec("INSERT OR REPLACE INTO days (day, counts) VALUES (?, ?)", day, JSON.stringify(all));
+      if (!had) this.sql.exec("DELETE FROM days WHERE day < ?", dayOf(Date.parse(day) - KEEP_DAYS * 864e5));
+      return new Response(null, { status: 204 });
+    }
+    const rows = this.sql.exec("SELECT day, counts FROM days ORDER BY day DESC").toArray();
+    return Response.json(Object.fromEntries(rows.map((r) => [r.day, JSON.parse(r.counts)])));
+  }
+};
+var counter = (env) => env.USAGE.get(env.USAGE.idFromName("all"));
+function tally(env) {
+  const counts = {};
+  return {
+    add(name, n = 1) {
+      counts[name] = (counts[name] || 0) + n;
+    },
+    async save(now = Date.now()) {
+      if (!env.USAGE || !Object.keys(counts).length) return;
+      try {
+        await counter(env).fetch("https://usage.invalid/", { method: "POST", body: JSON.stringify({ day: dayOf(now), counts }) });
+      } catch {
+      }
+    }
+  };
+}
+async function getUsage(env, json2, cors) {
+  if (!env.USAGE) return json2({ error: "counting is not set up on this worker" }, 501, cors);
+  const days = await (await counter(env).fetch("https://usage.invalid/")).json();
+  return json2({ days, now: (/* @__PURE__ */ new Date()).toISOString() }, 200, { ...cors, "Cache-Control": "no-store" });
+}
+async function countRoute(request, used, json2, cors) {
+  const text2 = await request.text();
+  let body = null;
+  if (text2.length <= 500) try {
+    body = JSON.parse(text2);
+  } catch {
+  }
+  if (!body || typeof body !== "object") return json2({ error: "bad JSON" }, 400, cors);
+  for (const k of FROM_APP) if (Number.isInteger(body[k]) && body[k] > 0) used.add(k, Math.min(body[k], MAX_EACH));
+  return new Response(null, { status: 204, headers: cors });
+}
+
 // worker/src/index.js
-var WORKER_VERSION = "2026-12-27a";
+var WORKER_VERSION = "2026-12-30a";
 var CACHE_SECONDS = 10;
 var TRAIN_CACHE_SECONDS = 30;
 var BACKUP_SECONDS = 300;
@@ -1284,58 +1345,68 @@ var LATE_MIN = 45;
 var PUSH_HOSTS = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
 var index_default = {
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    const origin = request.headers.get("Origin") || "";
-    const allowed = (env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
-    const originOk = allowed.length === 0 || allowed.includes(origin);
-    const cors = {
-      "Access-Control-Allow-Origin": originOk && origin ? origin : allowed[0] || "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-      Vary: "Origin"
-    };
-    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-    const isHealth = request.method === "GET" && (url.pathname === "/" || url.pathname === "/health");
-    const isUpload = request.method === "PUT" && url.pathname === "/spread";
-    if (!originOk && !isHealth && !isUpload) return json({ error: "origin not allowed" }, 403, cors);
-    try {
-      if (isUpload) return await putSpread(request, env, json);
-      if (request.method === "GET") {
-        if (url.pathname === "/" || url.pathname === "/health") {
-          return json(await health(env), 200, cors);
-        }
-        if (url.pathname === "/vehicles") return await vehiclesRoute(url, env, ctx, cors);
-        if (url.pathname === "/trains") return await trainsRoute(url, env, ctx, cors);
-        if (url.pathname === "/spread") return await getSpread(url, env, json, cors);
-        if (url.pathname === "/push/key") {
-          if (!pushReady(env)) return json({ error: "push alerts are not set up on this worker" }, 501, cors);
-          return json({ publicKey: vapid(env).publicKey }, 200, cors);
-        }
-      }
-      if (request.method === "POST" && url.pathname.startsWith("/push/")) {
-        if (!pushReady(env)) return json({ error: "push alerts are not set up on this worker" }, 501, cors);
-        const text2 = await request.text();
-        if (text2.length > MAX_BODY) return json({ error: "too large" }, 413, cors);
-        let body;
-        try {
-          body = JSON.parse(text2);
-        } catch {
-          return json({ error: "bad JSON" }, 400, cors);
-        }
-        if (url.pathname === "/push/subscribe") return await subscribeRoute(body, env, cors);
-        if (url.pathname === "/push/unsubscribe") return await unsubscribeRoute(body, env, cors);
-        if (url.pathname === "/push/test") return await testRoute(body, env, cors, ctx);
-      }
-      return json({ error: "not found" }, 404, cors);
-    } catch (e) {
-      return json({ error: e.status ? `BODS replied ${e.status}` : "server error" }, e.status ? 502 : 500, cors);
-    }
+    const used = tally(env);
+    used.add("worker");
+    const res = await answer(request, env, ctx, used);
+    if (env.USAGE) ctx.waitUntil(used.save());
+    return res;
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runAlerts(env).then((r) => repeatAlerts(env, r.repeat)));
+    const used = tally(env);
+    ctx.waitUntil(runAlerts(env, Date.now(), used).finally(() => used.save()).then((r) => repeatAlerts(env, r.repeat)));
   }
 };
-async function health(env) {
+async function answer(request, env, ctx, used) {
+  const url = new URL(request.url);
+  const origin = request.headers.get("Origin") || "";
+  const allowed = (env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const originOk = allowed.length === 0 || allowed.includes(origin);
+  const cors = {
+    "Access-Control-Allow-Origin": originOk && origin ? origin : allowed[0] || "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    Vary: "Origin"
+  };
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  const isHealth = request.method === "GET" && (url.pathname === "/" || url.pathname === "/health" || url.pathname === "/usage");
+  const isUpload = request.method === "PUT" && url.pathname === "/spread";
+  if (!originOk && !isHealth && !isUpload) return json({ error: "origin not allowed" }, 403, cors);
+  try {
+    if (isUpload) return await putSpread(request, env, json);
+    if (request.method === "GET") {
+      if (url.pathname === "/" || url.pathname === "/health") {
+        return json(await health(env, used), 200, cors);
+      }
+      if (url.pathname === "/usage") return await getUsage(env, json, cors);
+      if (url.pathname === "/vehicles") return await vehiclesRoute(url, env, ctx, cors, used);
+      if (url.pathname === "/trains") return await trainsRoute(url, env, ctx, cors, used);
+      if (url.pathname === "/spread") return await getSpread(url, env, json, cors);
+      if (url.pathname === "/push/key") {
+        if (!pushReady(env)) return json({ error: "push alerts are not set up on this worker" }, 501, cors);
+        return json({ publicKey: vapid(env).publicKey }, 200, cors);
+      }
+    }
+    if (request.method === "POST" && url.pathname === "/count") return await countRoute(request, used, json, cors);
+    if (request.method === "POST" && url.pathname.startsWith("/push/")) {
+      if (!pushReady(env)) return json({ error: "push alerts are not set up on this worker" }, 501, cors);
+      const text2 = await request.text();
+      if (text2.length > MAX_BODY) return json({ error: "too large" }, 413, cors);
+      let body;
+      try {
+        body = JSON.parse(text2);
+      } catch {
+        return json({ error: "bad JSON" }, 400, cors);
+      }
+      if (url.pathname === "/push/subscribe") return await subscribeRoute(body, env, cors);
+      if (url.pathname === "/push/unsubscribe") return await unsubscribeRoute(body, env, cors);
+      if (url.pathname === "/push/test") return await testRoute(body, env, cors, ctx);
+    }
+    return json({ error: "not found" }, 404, cors);
+  } catch (e) {
+    return json({ error: e.status ? `BODS replied ${e.status}` : "server error" }, e.status ? 502 : 500, cors);
+  }
+}
+async function health(env, used) {
   const checks = {
     BODS_API_KEY: !!env.BODS_API_KEY,
     ALLOWED_ORIGINS: !!(env.ALLOWED_ORIGINS || "").trim(),
@@ -1349,7 +1420,7 @@ async function health(env) {
     ok: true,
     version: WORKER_VERSION,
     keyConfigured: checks.BODS_API_KEY,
-    liveTrains: await checkRail(env),
+    liveTrains: await checkRail(env, Date.now(), () => used.add("rail")),
     learntSpread: await spreadHealth(env),
     pushConfigured: pushReady(env),
     checks,
@@ -1361,7 +1432,7 @@ async function health(env) {
 var pushReady = (env) => !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.SUBS);
 var clean2 = (v) => typeof v === "string" ? v.replace(/\s+/g, "") : v;
 var vapid = (env) => ({ publicKey: clean2(env.VAPID_PUBLIC_KEY), privateKey: clean2(env.VAPID_PRIVATE_KEY), subject: (env.VAPID_SUBJECT || "mailto:alerts@example.invalid").trim() });
-async function vehiclesRoute(url, env, ctx, cors) {
+async function vehiclesRoute(url, env, ctx, cors, used) {
   if (!env.BODS_API_KEY) return json({ error: "BODS_API_KEY is not set on the worker" }, 500, cors);
   const line = (url.searchParams.get("line") || "").trim();
   if (!/^[A-Za-z0-9]{1,8}$/.test(line)) return json({ error: "line must be a route number like Y1" }, 400, cors);
@@ -1376,7 +1447,7 @@ async function vehiclesRoute(url, env, ctx, cors) {
   const backupKey = new Request(`${cacheKey.url}&backup=1`);
   let vehicles;
   try {
-    vehicles = await fetchVehicles(env.BODS_API_KEY, line, box, { cacheTtl: CACHE_SECONDS });
+    vehicles = await fetchVehicles(env.BODS_API_KEY, line, box, { cacheTtl: CACHE_SECONDS, onCall: () => used.add("bods") });
   } catch (e) {
     const backup = await cache.match(backupKey);
     if (backup) {
@@ -1393,7 +1464,7 @@ async function vehiclesRoute(url, env, ctx, cors) {
   ]));
   return withHeaders(res, cors);
 }
-async function trainsRoute(url, env, ctx, cors) {
+async function trainsRoute(url, env, ctx, cors, used) {
   if (!env.RAIL_API_KEY) return json({ error: "live trains are not set up on this worker" }, 501, cors);
   const from = url.searchParams.get("from"), to = url.searchParams.get("to");
   const a = crsFor(from), b = crsFor(to);
@@ -1404,7 +1475,7 @@ async function trainsRoute(url, env, ctx, cors) {
   if (hit) return withHeaders(hit, cors);
   let trains;
   try {
-    trains = await fetchTrains(env, from, to);
+    trains = await fetchTrains(env, from, to, () => used.add("rail"));
   } catch (e) {
     return json({ error: e.status ? e.message : "could not reach National Rail" }, 502, cors);
   }
@@ -1553,7 +1624,7 @@ async function leaveTimeFor(leg, { sched, eta, match, route }, learnt, now) {
 }
 var clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
 var fmt = (t) => clock.format(new Date(t));
-async function runAlerts(env, now = Date.now()) {
+async function runAlerts(env, now = Date.now(), used = tally(env)) {
   const summary = { subs: 0, tracked: 0, requests: 0, pushed: 0, removed: 0, saved: false, repeat: [] };
   if (!pushReady(env) || !env.BODS_API_KEY) return summary;
   const subs = await loadSubs(env);
@@ -1638,7 +1709,7 @@ async function runAlerts(env, now = Date.now()) {
     same.js.push(...r.js);
   }
   summary.requests = requests.length;
-  const answers = await Promise.all(requests.map((r) => fetchVehicles(env.BODS_API_KEY, r.lines, r.box).catch(() => null)));
+  const answers = await Promise.all(requests.map((r) => fetchVehicles(env.BODS_API_KEY, r.lines, r.box, { onCall: () => used.add("bods") }).catch(() => null)));
   for (const [i, r] of requests.entries()) {
     const vehicles = answers[i];
     for (const j of r.js) {
@@ -1704,7 +1775,7 @@ async function runAlerts(env, now = Date.now()) {
       queue(j.sub.endpoint, { title: m.title, body: m.body, tag: import_live.default.tripKey(j.leg.key), type: alert });
     }
   }
-  if (trainJobs.length && await checkTrains(env, trainJobs, queue, now, summary, learnt)) changed = true;
+  if (trainJobs.length && await checkTrains(env, trainJobs, queue, now, summary, learnt, used)) changed = true;
   if (changed) {
     await env.SUBS.put(STATE_KEY, JSON.stringify(state));
     summary.saved = true;
@@ -1759,7 +1830,7 @@ async function repeatAlerts(env, list, wait = (ms) => new Promise((r) => setTime
   }
 }
 var offKey = (leg) => `${import_live.default.tripKey(leg.key)}|${leg.offStop || ""}#off`;
-async function checkTrains(env, jobs, queue, now, summary, learnt) {
+async function checkTrains(env, jobs, queue, now, summary, learnt, used) {
   let changed = false;
   const remember = (j, k, v) => {
     j.mine.mem[k] = { ...v, at: now };
@@ -1772,7 +1843,7 @@ async function checkTrains(env, jobs, queue, now, summary, learnt) {
     const lastDelay = j.mine.mem[`${trip}#arr`]?.delay || 0;
     if (env.RAIL_API_KEY && now < leg.sched + (Math.max(0, lastDelay) + 3) * 6e4 && !boards.has(pair)) {
       summary.requests++;
-      boards.set(pair, fetchTrains(env, leg.from, leg.to).catch(() => null));
+      boards.set(pair, fetchTrains(env, leg.from, leg.to, () => used.add("rail")).catch(() => null));
     }
     const st = import_live.default.trainStatus(await boards.get(pair), leg, now);
     const send = (type, delay, info, tag = trip) => {
@@ -1821,7 +1892,7 @@ function withHeaders(res, headers) {
   return r;
 }
 export {
-  WORKER_VERSION,
+  UsageCounter,
   index_default as default,
   repeatAlerts,
   runAlerts

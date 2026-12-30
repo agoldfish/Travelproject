@@ -1481,9 +1481,19 @@
   let watched = new Set(readJSON(WATCH_KEY, []));
   const itKey = (it) => it.legs.filter((l) => isTransit(l.mode)).map((l) => l.tripId).join('+') || `walk${it.startTime}`;
 
+  const startsBefore = (a, b) => +new Date(a.startTime) < +new Date(b.startTime);
+  /** You've tapped 🔔 on a later journey than this one, and it's still running: so you're not taking this one. */
+  const passedOver = (it, list) => list.some((x) => watched.has(itKey(x)) && startsBefore(it, x) && !busGone(x) && !x.legs.some((l) => isTransit(l.mode) && isOff(l)));
+
   function toggleWatch(it) {
     const k = itKey(it);
-    if (watched.has(k)) watched.delete(k); else watched.add(k);
+    if (watched.has(k)) watched.delete(k);
+    else {
+      // The latest 🔔 is the plan: stop alerts for earlier journeys, and stop assuming you took one.
+      for (const x of state.all) if (startsBefore(x, it)) watched.delete(itKey(x));
+      if (ridingNow && !ridingNow.seen && startsBefore(ridingNow.it, it)) setRiding(null);
+      watched.add(k);
+    }
     writeJSON(WATCH_KEY, [...watched]);
     if (watched.has(k) && !alertPrefs.on) setAlertsOn(true);
     updateBells();
@@ -1492,7 +1502,8 @@
   }
 
   function updateBells() {
-    const next = visible().length ? itKey(nextJourney()) : null;
+    const list = visible(), first = list.length ? nextJourney(list) : null;
+    const next = first && !passedOver(first, list) ? itKey(first) : null;
     document.querySelectorAll('.bell').forEach((b) => {
       const auto = b.dataset.watch === next;
       const on = alertPrefs.on && (auto || watched.has(b.dataset.watch));
@@ -1522,13 +1533,13 @@
     return null;
   }
 
-  /** Your next journey plus any you've tapped 🔔 on. */
+  /** Your next journey (unless you've tapped 🔔 on a later one) plus any you've tapped 🔔 on. */
   function watchedJourneys(list = visible()) {
     const out = [];
     if (list.length) {
       const next = riding() && ridingNow.seen ? null : nextJourney(list); // on a bus: later ones don't matter
       const advised = letGo.key && next ? stopAdvice(list) : null;
-      out.push(...list.filter((it) => it === next || (advised?.letGo && it === advised.main.it) || watched.has(itKey(it))));
+      out.push(...list.filter((it) => watched.has(itKey(it)) || ((it === next || (advised?.letGo && it === advised.main.it)) && !passedOver(it, list))));
     }
     // The journey you're on stays watched until you arrive, even after re-planning from the bus.
     const r = riding();
@@ -1649,7 +1660,7 @@
     // Fallback when we never saw you at the stop: the countdown moved past a journey, so assume you took it.
     const next = list.length ? nextJourney(list) : null;
     const already = ridingNow && itKey(ridingNow.it) === (lastNext && itKey(lastNext));
-    if (!waitingAt && !ridingNow && lastNext && !already && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
+    if (!waitingAt && !ridingNow && lastNext && !already && !passedOver(lastNext, list) && (!next || itKey(next) !== itKey(lastNext)) && now >= +new Date(lastNext.startTime) && now < +new Date(lastNext.endTime)) {
       setRiding({ it: lastNext, until: (outlook(lastNext).end || +new Date(lastNext.endTime)) + 10 * 60e3, startedFrom: state.from ? { lat: state.from.lat, lon: state.from.lon } : null });
       syncPush();
     }
@@ -1949,10 +1960,11 @@
   }
 
   /** Tell the worker which buses to watch. Only sends when the list changes (storage writes are limited). */
-  let syncing = false;
+  let syncing = false, syncAgain = false; // syncAgain: something changed while the last list was being sent
   async function syncPush(force = false) {
     if (force) push.resend = true;
-    if (!push.active || syncing || !HOME) return;
+    if (syncing) { syncAgain = true; return; }
+    if (!push.active || !HOME) return;
     // Nothing planned yet: leave the Worker watching what it has, rather than wiping its list until a plan arrives.
     if (!state.lastFetch && lastSync && !atHome()) return;
     syncing = true;
@@ -1990,6 +2002,7 @@
       push.resend = false; push.error = '';
       lastSync = sig; writeJSON(PUSH_SYNC_KEY, sig);
     } catch { push.error = 'could not connect'; /* try again on the next refresh */ } finally { syncing = false; if (push.error !== was) renderAlertControls(); }
+    if (syncAgain) { syncAgain = false; await syncPush(); }
   }
 
   async function sendTestPush() {

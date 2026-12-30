@@ -523,3 +523,46 @@ onPhone('on a train: minutes to your station, and a tunnel does not lose you', a
   assert.match(await p.text('#heroWhy'), /estimated, no GPS signal/);
   assert.match(await p.hero(), /\| 6min \| Get off at Bristol Parkway, about 17:15/);
 });
+
+/** Tap the bell on the journey whose first bus or train is `id`, opening its card first in the full view. */
+const bell = (id) => `(() => {
+  const find = () => [...document.querySelectorAll('.bell')].find((x) => x.dataset.watch.split('+')[0] === '${id}');
+  for (let i = 0; !find() && i < document.querySelectorAll('.card').length; i++) document.querySelectorAll('.card')[i].click();
+  find().click();
+})()`;
+const bellsOn = (p) => p.js(() => [...document.querySelectorAll('.bell.on')].map((b) => b.dataset.watch));
+
+for (const page of ['index.html', 'compact/index.html']) onPhone(`an alert on a later journey stops the ones for earlier journeys (${page})`, async (open) => {
+  const [a, b, c] = [10, 25, 40].map((m, i) => new Run('ABC'[i], T + m * MIN));
+  const p = await open({ runs: [a, b, c], plan: plannerWith(...[a, b, c].map((r) => afterWalk(r, 5))) }, { page, push: true, pos: WALK_AWAY });
+  assert.deepEqual(p.watching(), ['A'], 'the next one, until you choose');
+  await p.js(bell('B')); await p.go(1000);
+  assert.deepEqual(p.watching(), ['B'], 'the Worker is told straight away');
+  assert.deepEqual(await bellsOn(p), ['B']);
+  await p.js(bell('C')); await p.go(1000);
+  assert.deepEqual(p.watching(), ['C'], 'the latest choice wins');
+  // A runs 8 min late and its time to leave comes and goes: nothing is said, and you're not taken to be on it.
+  a.delay = 8;
+  await p.until(T + 32 * MIN);
+  assert.deepEqual(await p.banners(), []);
+  assert.deepEqual(p.watching(), ['C']);
+  await p.until(T + 46 * MIN);
+  assert.ok((await p.banners()).some((x) => /Time to leave for the 17:50/.test(x)));
+});
+
+onPhone('earlier journeys are watched again if you turn the later alert off, or that one is cancelled', async (open) => {
+  const a = new Run('A', T + 10 * MIN), b = new Run('B', T + 25 * MIN), later = afterWalk(b, 5);
+  const p = await open({ runs: [a, b], plan: () => [afterWalk(a, 5), later] }, { push: true, pos: WALK_AWAY });
+  await p.js(bell('B')); await p.go(1000);
+  assert.deepEqual(p.watching(), ['B']);
+  await p.js(bell('B')); await p.go(1000);
+  assert.deepEqual(p.watching(), ['A']);
+  await p.js(bell('B')); await p.go(1000);
+  assert.deepEqual(p.watching(), ['B']);
+  await p.js(bell('A')); await p.go(1000);
+  assert.deepEqual(p.watching().sort(), ['A', 'B'], 'you can still ask for an earlier one as well');
+  await p.js(bell('A')); await p.go(1000);
+  later.legs.find((l) => l.tripId).cancelled = true;
+  await p.go(3 * MIN);
+  assert.deepEqual(p.watching(), ['A']);
+});

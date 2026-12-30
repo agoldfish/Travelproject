@@ -88,6 +88,10 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - The owner would rather wait a few minutes for a simpler journey. `worthIt` in `app.js` leaves out a journey if one with fewer changes
   gets home less than 10 min later per change saved (`CHANGE_WORTH_MS`). The next way home after a missed connection is picked the same way.
 
+## Alerts for a later trip (owner's request, 30 Dec 2026)
+- Tapping the bell on a journey stops alerts for every earlier one: earlier bells go off and the next journey is no longer watched by itself
+  (`passedOver` in `app.js`). They come back if that bell is turned off, or that journey is cancelled or gone. An earlier bell tapped afterwards counts too.
+
 ## Getting off (owner's request, 27 Dec 2026)
 - "Get off soon" must buzz hard and repeatedly. In the app, `buzzUntilSeen` vibrates until you touch the screen (1 min at most).
   iPhones have no vibration for web pages, so the Worker sends the alert again 3 times, 4 s apart (`repeatAlerts`, nothing saved),

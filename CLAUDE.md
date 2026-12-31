@@ -162,6 +162,8 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - **GitHub Pages:** "pages build and deployment" sometimes fails pulling `ghcr.io/actions/jekyll-build-pages`
   (EOF). It's on GitHub's side. A re-run can sit "queued" for a long time; the next merge to `main` also
   republishes. Check with `gh api repos/agoldfish/Travelproject/actions/runs?per_page=3`.
+  - 30 Dec 2026: publishes sat queued for hours, with no machine given to them. Re-running a cancelled one made it worse: it stuck as "a re-run
+    that has not yet queued", which can't be cancelled or re-run. Don't re-run; merge something to `main`, which starts a fresh publish.
 - **Cloudflare "Workers Builds" check on PR branches** fails instantly with an empty log (branch preview
   builds). Production builds from `main` work. Ignore it, or turn off non-production branch builds in the
   Worker's Settings → Build.

@@ -577,7 +577,7 @@
       let info;
       if (l.cancelled) info = '<span class="late">Cancelled</span>';
       else if (on) info = aheadHTML(l);
-      else if (tr) info = trainText(tr);
+      else if (tr) info = `${trainLive(tr) && !tr.cancelled ? '<span class="dot live"></span> ' : ''}${trainText(tr)}`;
       else if (proxyUrl && isBusLeg(l)) info = `<span class="live-line" data-key="${esc(liveKey(l))}">looking for this bus…</span>`;
       else { const d = l.realTime ? delayInfo(l.from, 'departure') : null; info = d == null ? 'timetable time' : d > 0 ? `<span class="late">${d} min late</span>` : '<span class="ontime">on time</span>'; }
       out.push(step(on ? sched + (lastDelay.get(liveKey(l)) || 0) : arrivalAt(l).t, sched, `${badgeHTML(l)}<b>${esc(l.from.name)}</b>${track}`, `to ${esc(l.headsign || l.to.name)}<br>${info}`, legColor(l)));
@@ -688,7 +688,9 @@
     const m = minsUntil(start);
     const firstT = next.legs.find((l) => isTransit(l.mode));
     const ls = firstT && isBusLeg(firstT) ? state.live.get(liveKey(firstT)) : null;
-    const liveTxt = ls?.state === 'coming' ? (ls.delayMin > 0 ? ` · ${ls.delayMin} min late` : ls.delayMin < 0 ? ` · ${-ls.delayMin} min early` : ' · on time') : '';
+    let liveTxt = ls?.state === 'coming' ? (ls.delayMin > 0 ? ` · ${ls.delayMin} min late` : ls.delayMin < 0 ? ` · ${-ls.delayMin} min early` : ' · on time') : '';
+    const tr = firstT && trainNow(firstT);
+    if (trainLive(tr) && !tr.cancelled) liveTxt = tr.delayed ? ' · delayed' : tr.delayMin > 0 ? ` · ${tr.delayMin} min late` : tr.delayMin < 0 ? ` · ${-tr.delayMin} min early` : ' · on time';
     if (ls?.state === 'coming') drawStrip(ls.strip, legName(firstT), awayText(ls), `Your stop, due ${fmtTime(new Date(ls.eta))}`);
     const catchTxt = firstT && TIMELINE ? `for the ${legName(firstT)} from ${firstT.from.name}${liveTxt.replace(' · ', ', ')}` : firstT ? `for the ${legName(firstT)} ${modeInfo(firstT.mode).label.toLowerCase()}${liveTxt}` : 'walk home';
 
@@ -1381,6 +1383,9 @@
   const isTrain = (l) => isRail(l.mode) && !!l.tripId && !!HomeLive.stationCode(l.from.stopId) && !!HomeLive.stationCode(l.to.stopId);
   const rail = new Map(); // leg key → HomeLive.trainStatus(), kept once the train has left
   const trainNow = (l) => (isTrain(l) ? rail.get(liveKey(l)) || null : null);
+  const RAIL_FRESH_MS = 3 * 60e3;
+  /** National Rail has told us how this train is doing, and recently: its time is live, not the timetable's. */
+  const trainLive = (t) => !!t && Date.now() - t.at < RAIL_FRESH_MS && (t.cancelled || t.delayed || t.delayMin != null);
   let railReady = false;   // the worker has answered with live trains
   let railOffUntil = 0;    // it has no rail key, so don't keep asking
   let railAsked = { at: 0, sig: '' };
@@ -1412,7 +1417,7 @@
       railReady = true;
       for (const l of legs) {
         const st = HomeLive.trainStatus(trains, { sched: +new Date(l.from.scheduledDeparture || l.startTime), arrive: +new Date(l.to.scheduledArrival || l.endTime) });
-        if (st) rail.set(liveKey(l), st);
+        if (st) rail.set(liveKey(l), { ...st, at: Date.now() });
       }
     }));
     for (const [k, v] of rail) if (now - v.sched > 6 * 3600e3) rail.delete(k);
@@ -1422,10 +1427,12 @@
   function trainText(t) {
     if (t.cancelled) return `<span class="late">Cancelled</span>${t.reason ? ` · ${esc(t.reason)}` : ''}`;
     const plat = t.platform ? `<b>Platform ${esc(t.platform)}</b> · ` : '';
-    if (t.delayed) return `${plat}<span class="late">Delayed</span>, no time given yet`;
+    // Say it's live, as "on time" alone looks just like the timetable; or how old it is, if the updates have stopped.
+    const lead = trainLive(t) ? 'Live · ' : '', age = lead ? '' : ` · last checked ${fmtTime(new Date(t.at))}`;
+    if (t.delayed) return `${lead}${plat}<span class="late">Delayed</span>, no time given yet${age}`;
     if (t.delayMin == null) return `${plat}timetable time`;
     const late = t.delayMin > 0 ? `<span class="late">${t.delayMin} min late</span>` : t.delayMin < 0 ? `<span class="ontime">${-t.delayMin} min early</span>` : '<span class="ontime">on time</span>';
-    return `${plat}${late} · due ${fmtTime(new Date(t.eta))}`;
+    return `${lead}${plat}${late} · due ${fmtTime(new Date(t.eta))}${age}`;
   }
 
   function liveText(ls, plain = false) {
@@ -1457,15 +1464,16 @@
       if (it && steps) steps.innerHTML = stepsHTML(it);
       if (it && row) row.innerHTML = rowText(it);
     });
-    document.querySelectorAll('.card').forEach((card) => {
+    document.querySelectorAll('.card').forEach((card, i) => {
       const ls = state.live.get(card.dataset.bus);
       const chip = card.querySelector('.js-chip');
-      if (ls?.state === 'coming' && !ls.stale && chip && chip.title !== 'disrupted') { chip.innerHTML = '<span class="dot live"></span>'; chip.title = 'live times'; }
+      const first = shown[i]?.legs.find((l) => isTransit(l.mode));
+      if (((ls?.state === 'coming' && !ls.stale) || (first && trainLive(trainNow(first)))) && chip && chip.title !== 'disrupted') { chip.innerHTML = '<span class="dot live"></span>'; chip.title = 'live times'; }
     });
     document.querySelectorAll('[data-rail]').forEach((el) => {
       const t = rail.get(el.dataset.rail);
       if (!t) return;
-      el.className = `live-line train ${t.cancelled ? 'gone' : t.delayMin == null ? '' : 'coming'}`;
+      el.className = `live-line train ${t.cancelled ? 'gone' : t.delayMin == null ? '' : 'coming'}${trainLive(t) ? '' : ' stale'}`;
       el.innerHTML = trainText(t);
       const plat = el.closest('.leg').querySelector('.js-plat');
       if (plat && t.platform) plat.remove(); // the live line has it

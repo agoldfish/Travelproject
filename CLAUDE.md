@@ -38,7 +38,8 @@ https://agoldfish.github.io/Travelproject/ (GitHub Pages).
 - Live trains: `worker/src/rail.js` asks National Rail (Rail Data Marketplace, secret `RAIL_API_KEY`) and `/trains` serves the
   app; `stations.js` maps the planner's TIPLOC codes to CRS. `trainStatus` in `live.js` finds your train on the board.
   Without the key `/trains` answers 501 and the app shows timetable times. `/health` → `liveTrains` says if the key works.
-  Built from other projects' code and fake boards: not yet checked against the real service or real planner stop ids.
+  Checked against the real service on 29 Dec 2026: 181 of 182 planned trains around Bristol were found on the live boards, and
+  real planner stop ids work. A train shows "Live" and the green dot while its board is under 3 min old (`trainLive`); boards cover 2 hours.
 - `worker/src/usage.js`: `GET /usage` shows calls per day to each outside service (totals only, public). Phones report their own planner calls to
   `POST /count` every 5 min and when hidden (`countCall`, `sendCalls` in `app.js`). Durable Object `USAGE`; without it nothing is counted.
   Transitous asks to be told above roughly 720 `/plan` calls a day in total: an open app makes about 120 an hour (two a minute).

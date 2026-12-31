@@ -155,6 +155,22 @@ onPhone('a train "Delayed" with no time: one alert, and no made-up "home by"', a
   assert.match(await p.hero(), /Home by 17:26$/);
 });
 
+for (const page of ['index.html', 'compact/index.html']) onPhone(`a train with live times says so, and stops saying so when the updates stop (${page})`, async (open) => {
+  const j = journey(walk(T + 20 * MIN, T + 25 * MIN), train('t1', T + 30 * MIN, T + 42 * MIN), walk(T + 42 * MIN, T + 46 * MIN, END));
+  const world = { runs: [], plan: plannerWith(j), trains: () => [{ std: '17:30', etd: '17:33', sta: '17:42', eta: '17:45', platform: '4', cancelled: false }] };
+  const p = await open(world, { page });
+  await p.go(5000);
+  const chip = () => p.js(() => document.querySelector('.js-chip').title);
+  assert.match(await p.text('.card'), /Live · Platform 4 · 3 min late · due 17:33/);
+  assert.equal(await chip(), 'live times');
+  assert.match(await p.hero(), /for the GWR .*3 min late/);
+  world.trains = null; // the Worker has lost its key
+  await p.go(5 * MIN);
+  assert.doesNotMatch(await p.text('.card'), /Live/);
+  assert.match(await p.text('.card'), /Platform 4 · 3 min late · due 17:33 · last checked 17:0\d/);
+  assert.equal(await chip(), 'timetable times');
+});
+
 onPhone('getting on a bus that came early counts as being on it, not as having missed it', async (open) => {
   const a = new Run('A', T - 2 * MIN, { delay: -4 }), b = new Run('B', T + 15 * MIN); // the 17:08, there at 17:04
   const p = await open({ runs: [a, b], plan: plannerWith(fromStop(a), fromStop(b)) }, { push: true });
